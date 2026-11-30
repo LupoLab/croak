@@ -588,3 +588,44 @@ def test_retrieval_and_uncertainty_use_one_shg_kernel_whatever_the_frame(monkeyp
     assert covariance_kwargs(p, td)["smearing"] == kernel
     # and the framed spectrum would have given another width
     assert smearing_kernel(p, _frame(p, td)) != kernel
+
+
+def test_the_session_crystal_helpers_are_public():
+    # The review of #37, carried to #39: the helpers the GUI and the generated
+    # scripts call were missing from __all__ (and so from the API reference).
+    public = set(session_pipeline.__all__)
+    assert {
+        "crystal_setup",
+        "marginal_medium",
+        "correction_medium",
+        "pulse_carrier",
+        "retrieval_medium",
+        "retrieval_npoints",
+        "fits_thickness",
+        "crystal_tilt_error",
+        "warn_crystal_tilt",
+    } <= public
+    assert all(hasattr(session_pipeline, name) for name in public)
+
+
+@pytest.mark.parametrize("method", ["parametric", "delay", "frequency", "covariance"])
+def test_every_uncertainty_method_checks_the_crystal_correction(monkeypatch, method):
+    # A trace corrected through the session's crystal passes the entry check of
+    # every method; at another thickness every method refuses it.
+    ran = []
+    for name in ("estimate_fwhm_uncertainty", "covariance_uncertainty"):
+        monkeypatch.setattr(session_pipeline, name, lambda *a, **k: ran.append(1))
+    rp = RetrieveParams(solver="lbfgs-ad", dispersive=True, thickness_um=50.0)
+    td = _td()
+    td.trace = np.ones((4, 3))
+    td.Iomega = np.exp(-((td.grid.omega / 2e14) ** 2))
+    td.marginal_corrected = True
+    td.marginal_medium = crystal_setup(rp)
+    td.marginal_thickness = 50e-6
+    up = session_pipeline.UncertaintyParams(method=method, noise_source="manual")
+    result = SimpleNamespace(omega0=W0, grid=td.grid)
+    session_pipeline.run_uncertainty(up, rp, result, td)
+    assert ran == [1]
+    td.marginal_thickness = 40e-6
+    with pytest.raises(ValueError, match="onto the marginal of 40 µm of BBO"):
+        session_pipeline.run_uncertainty(up, rp, result, td)
