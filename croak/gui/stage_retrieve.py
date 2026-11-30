@@ -218,7 +218,7 @@ class StageRetrieve(RunControls, Stage):
                 (
                     "Thickness (µm)",
                     "Crystal thickness along its face normal. The depth nodes are "
-                    "the number the phase mismatch needs (croak.crystals."
+                    "the number the phase mismatch needs (CrystalSetup."
                     "depth_points; read-out below).",
                 ),
                 (

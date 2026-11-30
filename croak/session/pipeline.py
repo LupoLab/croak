@@ -31,7 +31,6 @@ from ..crystals import (
     DelayedBeam,
     Polarization,
     builtin_crystal,
-    depth_points,
     tilt_field_error,
 )
 from ..focal import FocalMixture, focal_mixture
@@ -39,6 +38,7 @@ from ..forward import quadrature_nodes_weights
 from ..geometry import TwoBeamGeometry
 from ..grid import Grid
 from ..interactions import get_interaction
+from ..medium import IsotropicSlab, Medium, as_medium
 from ..pipeline import retrieve_from_tracedata
 from ..preprocess import TraceData
 from ..processing import (
@@ -888,43 +888,84 @@ def crystal_setup(p: RetrieveParams) -> CrystalSetup:
     )
 
 
-def retrieval_medium(p: RetrieveParams, td: TraceData) -> str | CrystalSetup | None:
-    """Return what the forward model propagates through: ``None``, a slab or a crystal.
+def retrieval_medium(p: RetrieveParams, td: TraceData) -> Medium:
+    """Return the medium the forward model propagates through.
 
-    ``None`` without ``dispersive``; for an SHG trace ``td`` the crystal of
-    :func:`crystal_setup`; for PG and SD the material slab named by ``p.material``.
+    Parameters
+    ----------
+    p : RetrieveParams
+        Retrieval settings: ``dispersive``, ``material`` and the crystal's.
+    td : TraceData
+        The trace, whose interaction chooses between a slab and a crystal.
+
+    Returns
+    -------
+    Medium
+        Without ``dispersive``, the dispersionless ``IsotropicSlab(None)``; for an
+        SHG trace the crystal of :func:`crystal_setup`; for PG and SD the slab
+        named by ``p.material`` (:class:`~croak.medium.IsotropicSlab`).
     """
     if not p.dispersive:
-        return None
+        return as_medium(None)
     if get_interaction(td.interaction).name == "shg":
         return crystal_setup(p)
-    return p.material
+    return as_medium(p.material)
 
 
 def retrieval_npoints(
-    p: RetrieveParams,
-    td: TraceData,
-    medium: str | CrystalSetup | None,
-    thickness: float,
+    p: RetrieveParams, td: TraceData, medium: Medium, thickness: float
 ) -> int:
     """Return the depth nodes: ``p.npoints`` for a slab, what a crystal needs.
 
     A crystal's phase mismatch sets how finely its depth must be sampled, and
-    :func:`~croak.crystals.depth_points` gives the count that resolves it; the
-    slab's ``npoints`` (tied to its depth step in the GUI) does not apply.
+    its :meth:`~croak.medium.Medium.depth_points` gives the count that resolves
+    it; the slab's ``npoints`` (tied to its depth step in the GUI) does not
+    apply. A slab needs no count of its own, and a zero thickness needs no depth
+    integral, so both keep ``p.npoints``.
+
+    Parameters
+    ----------
+    p : RetrieveParams
+        Retrieval settings, for ``npoints``.
+    td : TraceData
+        The trace, for its frequency grid and carrier.
+    medium : Medium
+        The retrieval's medium (:func:`retrieval_medium`).
+    thickness : float
+        Medium thickness (m).
+
+    Returns
+    -------
+    int
+        The number of depth quadrature nodes.
     """
-    if isinstance(medium, CrystalSetup) and thickness > 0:
-        return depth_points(medium, td.grid.omega, td.omega0_pulse, thickness)
+    if thickness > 0:
+        needed = medium.depth_points(td.grid.omega, td.omega0_pulse, thickness)
+        if needed is not None:
+            return needed
     return p.npoints
 
 
-def fits_thickness(p: RetrieveParams, medium: str | CrystalSetup | None) -> bool:
+def fits_thickness(p: RetrieveParams, medium: Medium) -> bool:
     """Return whether the thickness is fitted: a slab's, not yet a crystal's (#26).
 
     Like ``fit_thickness`` without ``dispersive``, a ticked fit with a crystal is
-    not applied; the GUI greys the control out for SHG data.
+    not applied: the thickness fit is built on a dispersive isotropic slab's
+    single propagation constant.
+
+    Parameters
+    ----------
+    p : RetrieveParams
+        Retrieval settings, for ``fit_thickness``.
+    medium : Medium
+        The retrieval's medium (:func:`retrieval_medium`).
+
+    Returns
+    -------
+    bool
+        Whether ``fit_thickness`` is ticked and the medium is a dispersive slab.
     """
-    return p.fit_thickness and isinstance(medium, str)
+    return p.fit_thickness and isinstance(medium, IsotropicSlab) and medium.dispersive
 
 
 def crystal_tilt_error(
@@ -1350,7 +1391,7 @@ def covariance_kwargs(p: RetrieveParams, td: TraceData | None = None) -> dict:
     """
     thickness = p.thickness_um * 1e-6 if p.dispersive else 0.0
     if td is None:
-        medium: str | CrystalSetup | None = p.material if p.dispersive else None
+        medium = as_medium(p.material if p.dispersive else None)
         npoints = p.npoints
     else:
         medium = retrieval_medium(p, td)
@@ -1437,7 +1478,7 @@ def run_uncertainty(
         )
     elif up.method == "thickness":
         medium = retrieval_medium(rp, td)
-        if medium is None:
+        if not medium.dispersive:
             raise ValueError(
                 "the thickness uncertainty needs dispersive propagation: switch on "
                 "the slab, or for SHG the crystal, whose thickness is uncertain"

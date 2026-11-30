@@ -192,7 +192,6 @@ def test_preview_draws_the_four_panels(stage):
 
 
 def test_shg_traces_can_be_made_through_the_retrieve_stages_crystal(stage):
-    from croak.crystals import depth_points
     from croak.forward import maketrace
     from croak.session.pipeline import crystal_setup
 
@@ -212,7 +211,7 @@ def test_shg_traces_can_be_made_through_the_retrieve_stages_crystal(stage):
         "shg",
         material=setup,
         thickness=100e-6,
-        npoints=depth_points(setup, grid.omega, omega0, 100e-6),
+        npoints=setup.depth_points(grid.omega, omega0, 100e-6),
         omega0=omega0,
     )
     pos = grid.omega + 2 * omega0 > 0

@@ -19,6 +19,7 @@ from croak import io
 from croak.forward import maketrace, quadrature_nodes_weights
 from croak.grid import Grid
 from croak.maths import wlfreq
+from croak.medium import IsotropicSlab
 from croak.pulses import gaussian_pulse
 from croak.result import RetrievalResult
 from croak.retrieve import retrieve
@@ -381,7 +382,13 @@ def tiny_retrieval():
         omega0=wlfreq(800e-9),
         progress=False,
     )
-    td = SimpleNamespace(trace=trace, Iomega=None, interaction="pg")
+    td = SimpleNamespace(
+        trace=trace,
+        Iomega=None,
+        interaction="pg",
+        grid=g,
+        omega0_pulse=wlfreq(800e-9),
+    )
     return result, td
 
 
@@ -467,7 +474,7 @@ def test_run_uncertainty_thickness_drops_the_thickness_fit(tiny_retrieval, spies
     kw = spies["boot"]
     assert kw["central_thickness"] == pytest.approx(20e-6)
     assert kw["thickness_sigma"] == pytest.approx(2e-6)
-    assert kw["material"] == rp.material
+    assert kw["material"] == IsotropicSlab(rp.material)
     for dropped in ("thickness", "fit_thickness", "polish"):
         assert dropped not in kw
 

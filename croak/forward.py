@@ -34,9 +34,8 @@ import scipy.fft
 from numpy.polynomial.legendre import leggauss
 from numpy.typing import ArrayLike, NDArray
 
-from . import crystals
-from .crystals import CrystalSetup
 from .interactions import Interaction, get_interaction
+from .medium import MediumLike, as_medium
 from .smearing import SmearingKernel, delay_frequency_grid
 
 __all__ = ["ForwardModel", "quadrature_nodes_weights", "maketrace"]
@@ -99,19 +98,21 @@ class ForwardModel:
         Delay axis (s).
     interaction : str or Interaction
         Nonlinear interaction (``"shg"``, ``"sd"``, ``"pg"``).
-    material : str, CrystalSetup or None, optional
-        The medium: a material name for a PG/SD slab (e.g. ``"SiO2"``), whose
-        fundamental and signal share one propagation constant; a
+    material : str, Medium or None, optional
+        The medium (:mod:`croak.medium`): a material name for a PG/SD slab (e.g.
+        ``"SiO2"``, an :class:`~croak.medium.IsotropicSlab`), whose fundamental
+        and signal share one propagation constant; a
         :class:`~croak.crystals.CrystalSetup` for SHG in a Type I crystal, whose
         signal propagates as the extraordinary wave near :math:`2\omega_0`
-        (see :mod:`croak.crystals`); or ``None`` (default), a thin,
-        dispersionless medium.
+        (see :mod:`croak.crystals`); any other :class:`~croak.medium.Medium`; or
+        ``None`` (default), a thin, dispersionless medium.
     thickness : float, optional
         Slab thickness (m), along the face normal for a tilted crystal. Default
         ``0``.
     npoints : int, optional
         Number of depth quadrature points (default ``1``). A crystal needs at
-        least :func:`croak.crystals.depth_points`.
+        least the medium's :meth:`~croak.medium.Medium.depth_points`
+        (:meth:`croak.crystals.CrystalSetup.depth_points`).
     omega0 : float, optional
         Carrier angular frequency (rad/s), used to build ``beta``.
     quadrature : str, optional
@@ -137,7 +138,7 @@ class ForwardModel:
         delays: ArrayLike,
         interaction: str | Interaction,
         *,
-        material: str | CrystalSetup | None = None,
+        material: MediumLike = None,
         thickness: float = 0.0,
         npoints: int = 1,
         omega0: float = 0.0,
@@ -151,26 +152,20 @@ class ForwardModel:
         self.n = self.omega.size
         self.m = self.delays.size
         self.material = material
+        self.medium = as_medium(material)
         self.thickness = float(thickness)
         self.omega0 = float(omega0)
 
         # An SHG signal lives near 2ω0, so it needs its own propagation constant:
         # only a crystal supplies one (croak.crystals). PG/SD share the material's.
-        crystals.check_medium(
-            self.interaction,
-            material,
-            self.thickness,
-            npoints,
-            self.omega,
-            omega0,
-            quadrature,
+        self.medium.check(
+            self.interaction, self.thickness, npoints, self.omega, omega0, quadrature
         )
-        prop = crystals.propagation(material, self.omega, omega0, self.thickness)
+        prop = self.medium.propagation(self.omega, omega0, self.thickness)
         self.path_length = prop.path_length
 
         # Work internally in DFT-bin order.
         self.omega_bin = scipy.fft.ifftshift(self.omega)
-        beta_in_bin = scipy.fft.ifftshift(prop.beta_in)
         beta_sig_bin = scipy.fft.ifftshift(prop.beta_sig)
         sig_amp_bin = scipy.fft.ifftshift(prop.sig_amp)
 
@@ -184,10 +179,9 @@ class ForwardModel:
         # travels to depth z_q, the signal born there travels the rest of the path.
         # The two arms differ only for a crystal crossed in its principal plane,
         # where their delays drift apart with depth (crystals.CrystalSetup.arm_shift);
-        # otherwise gate_prop is input_prop.
-        self.input_prop, self.gate_prop = prop.arm_props(
-            beta_in_bin, self.omega_bin, nodes
-        )
+        # otherwise gate_prop is input_prop. A fundamental the medium absorbs has a
+        # zero propagator in both arms (Propagation.in_amp).
+        self.input_prop, self.gate_prop = prop.arm_props(self.omega, nodes)
         self.signal_prop = sig_amp_bin[:, None] * np.exp(
             1j * np.outer(beta_sig_bin, self.path_length - nodes)
         )
@@ -382,7 +376,7 @@ def maketrace(
     ew: Complex,
     interaction: str | Interaction,
     *,
-    material: str | CrystalSetup | None = None,
+    material: MediumLike = None,
     thickness: float = 0.0,
     npoints: int = 1,
     omega0: float = 0.0,

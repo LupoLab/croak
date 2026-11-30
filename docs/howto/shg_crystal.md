@@ -15,7 +15,7 @@ crystal instead. The physics is in
 import math
 
 import croak
-from croak.crystals import CrystalSetup, builtin_crystal, depth_points
+from croak.crystals import CrystalSetup, builtin_crystal
 from croak.geometry import TwoBeamGeometry
 
 crystal = CrystalSetup(
@@ -26,7 +26,7 @@ crystal = CrystalSetup(
     polarization="parallel",              # fundamental in the crossing plane
 )
 thickness = 100e-6
-npoints = depth_points(crystal, g.omega, omega0, thickness)
+npoints = crystal.depth_points(g.omega, omega0, thickness)
 
 res = croak.retrieve(
     trace, g.omega, delays, "shg",
@@ -55,9 +55,9 @@ estimates. The retrieved field is the field at the crystal's entrance face.
 - **The beams.** {class}`~croak.geometry.TwoBeamGeometry` takes the beam
   separation at the focusing optic and its focal length, and is the one place
   the crossing angle comes from. `geometry=None` models collinear beams.
-- **The depth nodes.** {func}`~croak.crystals.depth_points` gives the number of
-  depth nodes the crystal's phase mismatch needs on your grid; the models refuse
-  fewer.
+- **The depth nodes.** {meth}`~croak.crystals.CrystalSetup.depth_points` gives
+  the number of depth nodes the crystal's phase mismatch needs on your grid; the
+  models refuse fewer.
 
 ## Polarisation, and which side the delayed beam is on
 

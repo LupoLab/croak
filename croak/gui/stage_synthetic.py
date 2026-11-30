@@ -23,7 +23,6 @@ from PySide6.QtWidgets import QGridLayout, QLabel, QWidget
 
 from .. import dispersion
 from ..constants import C
-from ..crystals import depth_points
 from ..forward import maketrace
 from ..grid import Grid
 from ..interactions import INTERACTIONS, get_interaction
@@ -459,7 +458,7 @@ class StageSynthetic(Stage):
         return {
             "material": setup,
             "thickness": thickness,
-            "npoints": depth_points(setup, grid.omega, omega0, thickness),
+            "npoints": setup.depth_points(grid.omega, omega0, thickness),
             "omega0": omega0,
         }
 

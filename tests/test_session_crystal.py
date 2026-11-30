@@ -12,6 +12,7 @@ from croak import crystals
 from croak.crystals import CrystalSetup
 from croak.grid import Grid
 from croak.maths import wlfreq
+from croak.medium import IsotropicSlab
 from croak.session import pipeline as session_pipeline
 from croak.session.options import SessionOptions
 from croak.session.params import RetrieveParams
@@ -76,35 +77,42 @@ def test_crystal_setup_refuses_an_unknown_angle_mode():
 
 @pytest.mark.parametrize(
     ("dispersive", "interaction", "expected"),
-    [(False, "shg", type(None)), (True, "pg", str), (True, "shg", CrystalSetup)],
+    [
+        (False, "shg", IsotropicSlab(None)),
+        (True, "pg", IsotropicSlab("BK7")),
+        (True, "shg", CrystalSetup),
+    ],
 )
 def test_retrieval_medium_is_a_slab_or_a_crystal(dispersive, interaction, expected):
     p = RetrieveParams(dispersive=dispersive, material="BK7")
     medium = retrieval_medium(p, _td(interaction))
-    assert isinstance(medium, expected)
-    if expected is str:
-        assert medium == "BK7"
+    if isinstance(expected, IsotropicSlab):
+        assert medium == expected
+    else:
+        assert isinstance(medium, expected)
 
 
 def test_retrieval_npoints_gives_a_crystal_the_nodes_it_needs():
     td = _td()
     p = RetrieveParams(dispersive=True, thickness_um=100.0, npoints=2)
     medium = retrieval_medium(p, td)
-    needed = crystals.depth_points(medium, td.grid.omega, W0, 100e-6)
+    needed = medium.depth_points(td.grid.omega, W0, 100e-6)
     assert needed > 2
     # the crystal's own count, whatever the slab's (GUI-tied) npoints says
     assert retrieval_npoints(p, td, medium, 100e-6) == needed
     many = RetrieveParams(dispersive=True, thickness_um=100.0, npoints=needed + 50)
     assert retrieval_npoints(many, td, medium, 100e-6) == needed
     # a slab keeps the settings' count
-    assert retrieval_npoints(p, _td("pg"), "BK7", 100e-6) == 2
+    assert retrieval_npoints(p, _td("pg"), IsotropicSlab("BK7"), 100e-6) == 2
+    # so does a crystal of zero thickness, which needs no depth integral
+    assert retrieval_npoints(p, td, medium, 0.0) == 2
 
 
 def test_a_crystals_thickness_is_not_fitted_yet():
     p = RetrieveParams(solver="lbfgs-ad", dispersive=True, fit_thickness=True)
-    assert fits_thickness(p, "BK7") is True
+    assert fits_thickness(p, IsotropicSlab("BK7")) is True
     assert fits_thickness(p, crystal_setup(p)) is False
-    assert fits_thickness(p, None) is False
+    assert fits_thickness(p, IsotropicSlab(None)) is False
     td = _td()
     assert bootstrap_solver_kwargs(p, td)["fit_thickness"] is False
     assert covariance_kwargs(p, td)["fit_thickness"] is False
@@ -171,8 +179,8 @@ def test_run_retrieval_passes_the_crystal_and_its_nodes(monkeypatch):
     session_pipeline.run_retrieval(p, td)
     assert isinstance(captured["material"], CrystalSetup)
     assert captured["thickness"] == pytest.approx(50e-6)
-    assert captured["npoints"] == crystals.depth_points(
-        captured["material"], td.grid.omega, W0, 50e-6
+    assert captured["npoints"] == captured["material"].depth_points(
+        td.grid.omega, W0, 50e-6
     )
 
 
@@ -181,8 +189,8 @@ def test_uncertainty_kwargs_carry_the_crystal():
     td = _td()
     for kwargs in (bootstrap_solver_kwargs(p, td), covariance_kwargs(p, td)):
         assert isinstance(kwargs["material"], CrystalSetup)
-        assert kwargs["npoints"] >= crystals.depth_points(
-            kwargs["material"], td.grid.omega, W0, 50e-6
+        assert kwargs["npoints"] >= kwargs["material"].depth_points(
+            td.grid.omega, W0, 50e-6
         )
 
 
