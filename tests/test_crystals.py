@@ -227,6 +227,7 @@ def test_crystal_propagation_zeroes_frequencies_without_light():
     dark = grid.omega + W0 <= 0
     assert dark.any()
     assert np.all(prop.beta_in[dark] == 0.0)
+    assert np.all(prop.in_amp[dark] == 0.0)
     assert np.all(np.isfinite(prop.beta_in) & np.isfinite(prop.beta_sig))
 
 
@@ -352,6 +353,8 @@ def test_transparency_limits_the_signal_and_the_depth_count():
     assert outside.any()
     assert np.all(prop.sig_amp[outside] == 0.0)
     assert np.all(prop.beta_sig[outside] == 0.0)
+    # every fundamental lies inside this range, so all are transmitted
+    np.testing.assert_array_equal(prop.in_amp, 1.0)
     # pairs whose signal is absorbed no longer drive the node count
     wide = _tuned().depth_points(GRID.omega, W0, 100e-6)
     assert setup.depth_points(GRID.omega, W0, 100e-6) < wide
@@ -504,3 +507,13 @@ def test_check_accepts_enough_nodes_for_shg():
 def test_check_refuses_an_interaction_other_than_shg(interaction):
     with pytest.raises(ValueError, match="Type I SHG only"):
         _tuned().check(get_interaction(interaction), 0.0, 1, GRID.omega, W0)
+
+
+def test_fundamentals_outside_the_range_are_not_transmitted():
+    # a range ending at 1 um: the red third of the fundamentals is absorbed
+    cut = UniaxialCrystal("BBO-like", BBO.n_o, BBO.n_e, (0.3e-6, 1.0e-6))
+    setup = CrystalSetup(cut, math.radians(29.2), phase_match_wavelength=800e-9)
+    prop = setup.propagation(GRID.omega, W0, 50e-6)
+    absorbed = wlfreq(GRID.omega + W0) > 1.0e-6
+    assert 0.2 < absorbed.mean() < 0.5
+    np.testing.assert_array_equal(prop.in_amp, np.where(absorbed, 0.0, 1.0))

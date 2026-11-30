@@ -152,10 +152,14 @@ class UniaxialCrystal:
         wavelength (m), vectorised over NumPy arrays.
     transparency : tuple of float or None, optional
         Vacuum wavelengths ``(lo, hi)`` (m) over which the indices hold, e.g. a
-        Sellmeier formula's stated range. Outside it the signal is absorbed (its
-        prefactor is zero) and component pairs do not count towards
-        :meth:`CrystalSetup.depth_points`; there a Sellmeier formula runs into its
-        poles. ``None`` (default) trusts the indices wherever they are finite.
+        Sellmeier formula's stated range. Outside it the crystal absorbs: a
+        fundamental frequency there is not transmitted (its input propagator is
+        zero in both arms), and a signal frequency there is not generated (its
+        prefactor is zero). A component pair with any of its three frequencies
+        outside the range therefore contributes nothing, and does not count
+        towards :meth:`CrystalSetup.depth_points`; there a Sellmeier formula runs
+        into its poles. ``None`` (default) trusts the indices wherever they are
+        finite.
 
     Raises
     ------
@@ -521,8 +525,8 @@ class CrystalSetup:
         Returns
         -------
         croak.medium.Propagation
-            The two propagation constants, the transmission (ones) and the
-            prefactor (zero outside the transparency range), the effective path
+            The two propagation constants, the transmission and prefactor (zero
+            outside the transparency range), the effective path
             (:meth:`path_length`) and the arms' drift rate (:meth:`arm_shift`).
 
         Raises
@@ -549,13 +553,17 @@ class CrystalSetup:
             sig_amp = (omega_s**2 / k_sig) / ((2.0 * omega0) ** 2 / k_s0)
         # Outside the transparency range, at a non-positive frequency or without a
         # finite index, the indices mean nothing (a Sellmeier formula, even in
-        # lambda^2, returns a finite index at a negative "wavelength"). As
-        # materials.beta does, the propagation constant is zeroed there, so a field
-        # component passes unpropagated; the signal's prefactor is zeroed too, so
-        # none is generated.
+        # lambda^2, returns a finite index at a negative "wavelength"), and the
+        # crystal absorbs. A fundamental there is not transmitted: its transmission
+        # in_amp is zeroed, so it generates nothing in either arm. Zeroing only its
+        # propagation constant would not do: that drops the whole carrier
+        # wavevector, leaving every pair it enters with a mismatch of order k_z, an
+        # oscillation the node rule (which skips those pairs) does not resolve. A
+        # signal frequency there is not generated: its prefactor is zeroed. The
+        # zeroed propagation constants only keep the arrays finite.
         bad_in = ~(np.isfinite(beta_in) & crystal.transparent(omega + omega0))
         beta_in[bad_in] = 0.0
-        in_amp = np.ones_like(omega)
+        in_amp = np.where(bad_in, 0.0, 1.0)
         bad_sig = ~(
             np.isfinite(beta_sig) & np.isfinite(sig_amp) & crystal.transparent(omega_s)
         )
@@ -581,7 +589,7 @@ class CrystalSetup:
         \lceil\varphi\rceil + 3` (checked for :math:`0.5 \le \varphi \le 60` in
         ``tests/test_crystals.py``). :math:`\varphi` is the maximum over every
         pair of grid frequencies that lands on the signal grid and lies within the
-        transparency range, so the rule holds
+        transparency range (the others generate nothing), so the rule holds
         wherever the retrieved field puts energy. Crossing in the principal plane,
         :math:`\Delta k` includes the arms' delay drift
         :math:`\kappa(\omega_1-\omega_2)` (:meth:`arm_shift`), which grows with
@@ -894,6 +902,7 @@ class _PairSum:
 
     w: NDArray[np.float64]  # grid offsets from the carrier (rad/s)
     b_in: NDArray[np.float64]  # fundamental propagation constant (rad/m)
+    in_amp: NDArray[np.float64]  # fundamental transmission (0 where absorbed)
     b_sig: NDArray[np.float64]  # signal propagation constant (rad/m)
     amp: NDArray[np.float64]  # signal prefactor
     path: float  # effective path (m)
@@ -925,6 +934,7 @@ def _pair_sum(
     return _PairSum(
         w=w,
         b_in=np.fft.ifftshift(prop.beta_in),
+        in_amp=np.fft.ifftshift(prop.in_amp),
         b_sig=np.fft.ifftshift(prop.beta_sig),
         amp=amp,
         path=prop.path_length,
@@ -961,7 +971,8 @@ def _pair_signal(
     """
     p = pairs
     n = p.w.size
-    e = np.fft.ifftshift(amplitude).astype(complex)
+    # an absorbed fundamental generates nothing in either arm, as in the model
+    e = np.fft.ifftshift(amplitude).astype(complex) * p.in_amp
     e_tau = e * np.exp(1j * p.w * tau)
     j = np.arange(n)
     psi = np.zeros(n, dtype=complex)
@@ -1045,7 +1056,9 @@ def tilt_field_error(
     Raises
     ------
     ValueError
-        If ``amplitude`` is zero everywhere or ``delays`` is empty.
+        If ``amplitude`` is zero everywhere, ``delays`` is empty, the crystal
+        generates no signal from the spectrum (its light lies outside the
+        transparency range), or as :meth:`CrystalSetup.propagation`.
     """
     if not setup.in_principal_plane or not thickness:
         return 0.0
@@ -1063,6 +1076,11 @@ def tilt_field_error(
         exact = _pair_signal(pairs, amplitude, float(tau), tilted=True)
         worst = max(worst, float(np.max(np.abs(model - exact))))
         peak = max(peak, float(np.max(np.abs(exact))))
+    if not peak > 0.0:
+        raise ValueError(
+            f"{setup.crystal.name} generates no signal from this spectrum: its "
+            f"light lies outside the crystal's transparency range"
+        )
     return worst / peak
 
 
