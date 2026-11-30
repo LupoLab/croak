@@ -124,12 +124,23 @@ step in the Retrieve stage.
 
 ## How well it works
 
-On full-field simulations of SHG FROG in BBO (Luna.jl, two Gaussian beams
-crossing in two dimensions, the signal collected over the whole beam), the
-crystal model reproduces the simulated traces to about 1 % of their peak
-([issue #27](https://github.com/LupoLab/croak/issues/27),
-[#28](https://github.com/LupoLab/croak/issues/28)). A
-10 fs pulse with 30 fs² of GDD in 100 µm, crossing at 1.4°, was retrieved with a
-duration of 13.80 fs against 13.81 fs and a complex-field error of 0.10, against
-0.52 with the ideal model, which narrows the spectrum to mimic the phase-matching
-filter.
+The model was compared with full-field simulations of SHG FROG in BBO (Luna.jl,
+two Gaussian beams of 20 µm waist crossing in two dimensions, the signal
+collected over the whole beam): case A, a 10 fs pulse with 30 fs² of GDD in
+100 µm at a 1.43° half-angle; case B, a 6 fs pulse with 20 fs³ of TOD in 30 µm
+at 2.86° ([issue #27](https://github.com/LupoLab/croak/issues/27)). The
+agreement holds under two conditions:
+
+- **croak's traces were smeared along delay** by the beams' crossing for the
+  comparison. croak does not model that smearing for SHG yet (see above), so a
+  retrieval reaches this agreement only where the smearing is small against
+  the pulse.
+- **In the principal plane, the arms' delay drift is referenced to mid-depth**,
+  as croak does ([issue #28](https://github.com/LupoLab/croak/issues/28));
+  an earlier reference, off by $\kappa P$, left differences of 4.1 % and 6.1 %.
+
+Under them, croak's traces match the simulated ones to 0.55 % (A) and 0.10 % (B)
+of their peak with the beams crossing out of the principal plane, and to 1.2 %
+and about 0.2 % in it. A small residual offset of time zero can be fitted with
+`fit_tau0`, which runs with a crystal
+([Fitting thickness and τ₀](fitting_thickness_tau0.md)).
