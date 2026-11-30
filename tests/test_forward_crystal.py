@@ -5,7 +5,7 @@ grid bin ``k`` is ``sum_j E(j) E_tau(k - j) * amp(k) * H_jk`` with the depth int
 ``H_jk = exp(i beta_sig(k) P) * int_0^P exp(i a_jk z) dz`` done analytically
 (``a_jk = beta_in(j) + beta_in(k - j) - beta_sig(k)``, ``P`` the path). The models
 evaluate the same sum by FFTs and Gauss-Legendre quadrature, so they must agree to the
-quadrature's accuracy (:func:`croak.crystals.depth_points`).
+quadrature's accuracy (:meth:`croak.crystals.CrystalSetup.depth_points`).
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ def _setup(**kw) -> CrystalSetup:
 
 
 def _model(setup, thickness, delays, **kw):
-    npoints = kw.pop("npoints", crystals.depth_points(setup, GRID.omega, W0, thickness))
+    npoints = kw.pop("npoints", setup.depth_points(GRID.omega, W0, thickness))
     return ForwardModel(
         GRID.omega,
         delays,
@@ -68,7 +68,7 @@ def _depth_integral(a, path):
 def _reference(setup, thickness):
     """The pair sum's constants, written out from the crystal's index functions.
 
-    Independent of ``croak.crystals.propagation``, ``_group_delay`` and
+    Independent of ``CrystalSetup.propagation``, ``_group_delay`` and
     ``arm_shift``: the fundamental's wavevector along the bisector, the signal's
     extraordinary index, the frame's group delay, the prefactor and the drift rate
     are each spelled out here, with finite differences in place of the library's
@@ -164,7 +164,7 @@ def test_signal_matches_the_exact_pair_sum(thickness, tau, plane):
 
 def test_too_few_depth_points_are_refused():
     setup = _setup()
-    needed = crystals.depth_points(setup, GRID.omega, W0, 100e-6)
+    needed = setup.depth_points(GRID.omega, W0, 100e-6)
     with pytest.raises(ValueError, match=f"npoints >= {needed}"):
         _model(setup, 100e-6, np.array([0.0]), npoints=needed - 1)
 
@@ -178,7 +178,7 @@ def test_frequency_marginal_is_the_sum_of_pair_sinc_squares():
     ew = _pulse(GRID)
     model = _model(setup, thickness, GRID.t)
     marginal = model.trace(ew, normalize=False).sum(axis=1)
-    prop = crystals.propagation(setup, GRID.omega, W0, thickness)
+    prop = setup.propagation(GRID.omega, W0, thickness)
     path = prop.path_length
     e = scipy.fft.ifftshift(ew)
     b_in = scipy.fft.ifftshift(prop.beta_in)
@@ -204,7 +204,7 @@ def test_zero_thickness_is_the_ideal_trace_times_the_prefactor():
     delays = np.linspace(-30e-15, 30e-15, 11)
     crystal = _model(setup, 0.0, delays).trace(ew, normalize=False)
     ideal = ForwardModel(GRID.omega, delays, "shg").trace(ew, normalize=False)
-    amp = crystals.propagation(setup, GRID.omega, W0, 0.0).sig_amp
+    amp = setup.propagation(GRID.omega, W0, 0.0).sig_amp
     np.testing.assert_allclose(crystal, ideal * amp[:, None] ** 2, rtol=1e-12)
 
 
@@ -383,7 +383,7 @@ def test_jax_trace_matches_numpy(plane):
     thickness = 50e-6
     ew = _pulse(GRID)
     delays = np.linspace(-20e-15, 20e-15, 7)
-    npoints = crystals.depth_points(setup, GRID.omega, W0, thickness)
+    npoints = setup.depth_points(GRID.omega, W0, thickness)
     expected = _model(setup, thickness, delays).trace(ew, normalize=False)
     kw = dict(material=setup, thickness=thickness, npoints=npoints, omega0=W0)
     jax_trace = np.asarray(make_trace_fn(GRID.omega, delays, "shg", **kw)(ew))
@@ -399,7 +399,7 @@ def test_jax_trace_matches_numpy(plane):
 )
 def test_jax_crystal_refuses_slab_only_options(option):
     setup = _setup()
-    npoints = crystals.depth_points(setup, GRID.omega, W0, 50e-6)
+    npoints = setup.depth_points(GRID.omega, W0, 50e-6)
     with pytest.raises(ValueError, match="does not support"):
         make_param_trace_fn(
             GRID.omega,
@@ -498,7 +498,7 @@ def test_jax_hand_adjoint_matches_numpy(plane):
     rng = np.random.default_rng(5)
     setup = _setup(**GEOMETRIES[plane])
     thickness = 50e-6
-    npoints = crystals.depth_points(setup, GRID.omega, W0, thickness)
+    npoints = setup.depth_points(GRID.omega, W0, thickness)
     ew = _pulse(GRID)
     psi_bar = rng.standard_normal(GRID.n) + 1j * rng.standard_normal(GRID.n)
     tau = 6e-15

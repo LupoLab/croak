@@ -45,10 +45,7 @@ import jax.numpy as jnp  # noqa: E402 - must follow the x64 update above
 import numpy as np  # noqa: E402 - must follow the x64 update above
 from numpy.typing import ArrayLike, NDArray  # noqa: E402 - see the x64 note above
 
-from . import (  # noqa: E402 - binds jax.numpy; see the x64 note above
-    crystals,
-    materials,
-)
+from . import materials  # noqa: E402 - binds jax.numpy; see the x64 note above
 from .collection import (  # noqa: E402 - see the x64 note above
     CollectionAperture,
     transform_phases,
@@ -60,6 +57,12 @@ from .focal import (  # noqa: E402 - see the x64 note above
 from .forward import quadrature_nodes_weights  # noqa: E402 - see the x64 note above
 from .interactions import get_interaction  # noqa: E402 - see the x64 note above
 from .maths import wlfreq  # noqa: E402 - see the x64 note above
+from .medium import (  # noqa: E402 - see the x64 note above
+    IsotropicSlab,
+    Medium,
+    MediumLike,
+    as_medium,
+)
 from .smearing import (  # noqa: E402 - see the x64 note above
     SmearingKernel,
     delay_frequency_grid,
@@ -132,19 +135,18 @@ def _smear_scale_pair(smear_scale) -> tuple[jnp.ndarray, jnp.ndarray]:
     return s[0], s[1]
 
 
-def _static_props(material, omega, omega0, thickness, npoints, quadrature):
+def _static_props(medium: Medium, omega, omega0, thickness, npoints, quadrature):
     """``(input_prop, gate_prop, signal_prop, weights)`` for a fixed medium.
 
     Propagation phase matrices ``(N, Q)`` in DFT-bin order: the field travels to
     depth ``z_q``, the signal born there the rest of the path, which in a tilted
     crystal is longer than the plate (:mod:`croak.crystals`).
     """
-    prop = crystals.propagation(material, omega, omega0, thickness)
+    prop = medium.propagation(omega, omega0, thickness)
     nodes, weights = quadrature_nodes_weights(prop.path_length, npoints, quadrature)
-    beta_in = np.fft.ifftshift(prop.beta_in)
     beta_sig = np.fft.ifftshift(prop.beta_sig)
     sig_amp = np.fft.ifftshift(prop.sig_amp)
-    input_prop, gate_prop = prop.arm_props(beta_in, np.fft.ifftshift(omega), nodes)
+    input_prop, gate_prop = prop.arm_props(omega, nodes)
     signal_prop = sig_amp[:, None] * np.exp(
         1j * np.outer(beta_sig, prop.path_length - nodes)
     )
@@ -176,13 +178,12 @@ class _SignalConstants:
     ):
         inter = get_interaction(interaction)
         omega = np.asarray(omega, dtype=float)
-        # Same guard and propagation as ForwardModel (croak.crystals).
-        crystals.check_medium(
-            inter, material, float(thickness), npoints, omega, omega0, quadrature
-        )
+        medium = as_medium(material)
+        # Same guard and propagation as ForwardModel (croak.medium).
+        medium.check(inter, float(thickness), npoints, omega, omega0, quadrature)
         omega_bin = np.fft.ifftshift(omega)
         input_prop, gate_prop, signal_prop, weights = _static_props(
-            material, omega, omega0, float(thickness), npoints, quadrature
+            medium, omega, omega0, float(thickness), npoints, quadrature
         )
 
         self.inter = inter
@@ -253,7 +254,7 @@ def make_signal_fn(
     delays: ArrayLike,
     interaction: str,
     *,
-    material: str | crystals.CrystalSetup | None = None,
+    material: MediumLike = None,
     thickness: float = 0.0,
     npoints: int = 1,
     omega0: float = 0.0,
@@ -306,7 +307,7 @@ def make_forward_adjoint_fns(
     delays: ArrayLike,
     interaction: str,
     *,
-    material: str | crystals.CrystalSetup | None = None,
+    material: MediumLike = None,
     thickness: float = 0.0,
     npoints: int = 1,
     omega0: float = 0.0,
@@ -367,7 +368,7 @@ def make_trace_fn(
     delays: ArrayLike,
     interaction: str,
     *,
-    material: str | crystals.CrystalSetup | None = None,
+    material: MediumLike = None,
     thickness: float = 0.0,
     npoints: int = 1,
     omega0: float = 0.0,
@@ -528,7 +529,7 @@ def make_param_trace_fn(
     *,
     depth_weight: ArrayLike | None = None,
     depth_node_phase: ArrayLike | None = None,
-    material: str | crystals.CrystalSetup | None = None,
+    material: MediumLike = None,
     thickness: float = 0.0,
     npoints: int = 1,
     omega0: float = 0.0,
@@ -664,20 +665,17 @@ def make_param_trace_fn(
             f"geometrical smearing is not supported for the {inter.name.upper()} "
             f"interaction; only PG (TG) and SD have the required three-arm form"
         )
-    # Same guard as the forward model: SHG needs a crystal (croak.crystals).
-    crystals.check_medium(
-        inter,
-        material,
-        float(thickness),
-        npoints,
-        np.asarray(omega, float),
-        omega0,
-        quadrature,
+    medium = as_medium(material)
+    # Same guard as the forward model: SHG needs a crystal (croak.medium).
+    medium.check(
+        inter, float(thickness), npoints, np.asarray(omega, float), omega0, quadrature
     )
     # The paths below that build on a single propagation constant (thickness
     # fitting, the focal mixture, depth_transverse) take the isotropic slab only.
-    slab = None if isinstance(material, crystals.CrystalSetup) else material
-    if isinstance(material, crystals.CrystalSetup):
+    # They read the slab's material name; None (dispersionless) is refused by each
+    # where it needs a dispersive slab.
+    slab_name = medium.name if isinstance(medium, IsotropicSlab) else None
+    if not isinstance(medium, IsotropicSlab):
         refused = [
             name
             for name, on in (
@@ -689,11 +687,11 @@ def make_param_trace_fn(
         ]
         if refused:
             raise ValueError(
-                f"the SHG crystal model does not support {', '.join(refused)}: "
-                f"these are built for an isotropic slab's single propagation "
-                f"constant (PG/SD)"
+                f"the {type(medium).__name__} medium does not support "
+                f"{', '.join(refused)}: these are built for an isotropic slab's "
+                f"single propagation constant (PG/SD)"
             )
-    if fit_thickness and (material is None or thickness <= 0.0):
+    if fit_thickness and (not medium.dispersive or thickness <= 0.0):
         raise ValueError(
             "fitting thickness requires a dispersive slab "
             "(material set and thickness > 0)"
@@ -728,7 +726,7 @@ def make_param_trace_fn(
 
     dw = None
     if depth_weight is not None:
-        if material is None or thickness <= 0.0:
+        if not medium.dispersive or thickness <= 0.0:
             raise ValueError(
                 "a generation envelope (depth_weight) requires a dispersive slab "
                 "(material set and thickness > 0)"
@@ -756,7 +754,7 @@ def make_param_trace_fn(
                 "footprint (a large chromatic hole, or a wide chromatic=False "
                 "k window) instead of collection=None"
             )
-        if slab is None or thickness <= 0.0:
+        if slab_name is None or thickness <= 0.0:
             raise ValueError(
                 "depth_transverse requires a dispersive slab (material set and "
                 "thickness > 0): the phase accumulates over the remaining "
@@ -764,7 +762,7 @@ def make_param_trace_fn(
             )
         g_dt = _depth_phase_rate(
             focal.collection,
-            slab,
+            slab_name,
             np.asarray(omega, dtype=float) + float(omega0),
         )
     # Depth-resolved mixture (fc-z): the mixture's EvolveSpec must agree with
@@ -785,7 +783,7 @@ def make_param_trace_fn(
                 "filter table is baked on the fixed-thickness depth nodes"
             )
         if (
-            material != ev.material
+            slab_name != ev.material
             or float(thickness) != ev.thickness
             or int(npoints) != ev.npoints
             or quadrature != ev.quadrature
@@ -806,7 +804,9 @@ def make_param_trace_fn(
         # Normalised quadrature on [0, 1]; thickness scales the nodes/weights at
         # call time, keeping the depth integral differentiable in L. An isotropic
         # slab only (a crystal is refused above), so one beta serves both fields.
-        beta_bin = jnp.asarray(np.fft.ifftshift(materials.beta(slab, omega, omega0)))
+        beta_bin = jnp.asarray(
+            np.fft.ifftshift(materials.beta(slab_name, omega, omega0))
+        )
         nodes0, weights0 = quadrature_nodes_weights(1.0, npoints, quadrature)
         xi = jnp.asarray(nodes0)
         w_hat = jnp.asarray(weights0)
@@ -830,7 +830,7 @@ def make_param_trace_fn(
         # Thickness held fixed: bake the propagation matrices once, exactly as the
         # standard forward model (handles the thin single-node case).
         input_np, gate_np, signal_np, weights0 = _static_props(
-            material, omega, omega0, float(thickness), npoints, quadrature
+            medium, omega, omega0, float(thickness), npoints, quadrature
         )
         input_prop_c = jnp.asarray(input_np)
         gate_prop_c = jnp.asarray(gate_np)
@@ -1197,7 +1197,7 @@ def maketrace_jax(
     ew: Complex,
     interaction: str,
     *,
-    material: str | crystals.CrystalSetup | None = None,
+    material: MediumLike = None,
     thickness: float = 0.0,
     npoints: int = 1,
     omega0: float = 0.0,
