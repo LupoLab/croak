@@ -458,8 +458,8 @@ internal angle, the tilt, the path, the depth nodes and the smearing width
 thickness* is unticked and greyed out: a crystal's thickness is not fitted yet.
 The smearing switch is one setting shown in both groups, but PG/SD build the
 kernel from the mask and SHG from the beams, so when the trace changes between
-SHG and PG/SD a ticked switch is turned off, with a notice, as the focal
-mixture is for SHG data: tick it again once its own settings are entered.
+SHG and PG/SD a ticked switch is turned off, with a notice (as the focal
+mixture is when SHG data is loaded): tick it again once its own settings are entered.
 *Geometrical smearing* models the tilted-pulse-front temporal blur of a non-collinear BOXCARS setup
 from the mask hole diameter and edge-to-edge spacing, with the resulting delay
 width shown — and editable, which back-computes the spacing. Both sections grey
