@@ -377,7 +377,15 @@ class CrystalPanel(QWidget):
         return lambda value: self._store(name, kind(value))
 
     def _store(self, name: str, value) -> None:
+        """Store an edit; drop a trace that was marginal-corrected through the crystal.
+
+        With the marginal correction on, the prepared trace was corrected through
+        the crystal as it was, so every page that shows the panel drops it and
+        Prepare redoes it with the new one (the retrieval would refuse it).
+        """
         setattr(self.state.retrieve, name, value)
+        if self.state.preproc.marginal_correct:
+            self.state.invalidate_tracedata()
         self._update()
         self.edited.emit()
 

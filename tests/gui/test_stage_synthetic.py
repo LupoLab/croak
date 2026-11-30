@@ -276,3 +276,13 @@ def test_entering_shows_crystal_settings_changed_elsewhere(stage):
     stage.state.retrieve.thickness_um = 42.0
     stage.on_enter()
     assert stage.crystal_panel.thickness_spin.value() == 42.0
+
+
+def test_a_crystal_edit_here_drops_a_trace_corrected_through_the_crystal(stage):
+    # The review of #39: the same edit on the Data page dropped the trace, here it
+    # did not, so Retrieve then refused it with no hint where the edit was made.
+    stage.interaction.setCurrentText("shg")
+    stage.state.preproc.marginal_correct = True
+    stage.state.tracedata = object()  # a prepared trace, corrected before the edit
+    stage.crystal_panel.thickness_spin.setValue(77.0)
+    assert stage.state.tracedata is None

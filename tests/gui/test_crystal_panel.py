@@ -209,3 +209,19 @@ def test_crystal_panel_controls_carry_their_help(panel):
         panel.beam_diameter_spin.toolTip()
         == help_map[("Beam geometry", "Beam diameter (mm)")]
     )
+
+
+@pytest.mark.parametrize("correct", [False, True])
+def test_crystal_panel_edit_drops_a_trace_corrected_through_the_crystal(
+    panel, qtbot, correct
+):
+    # The review of #39: on the Synthetic stage a crystal edit kept a trace
+    # prepared with the correction through the old crystal, which the retrieval
+    # then refused. The panel drops it itself, on every page that shows it.
+    _prepared(panel)
+    panel.state.preproc.marginal_correct = correct
+    with qtbot.waitSignal(panel.edited):
+        panel.thickness_spin.setValue(123.0)
+    assert (panel.state.tracedata is None) is correct
+    # the read-out follows: without a prepared trace, the nodes come after Prepare
+    assert ("depth nodes: after Prepare" in panel.crystal_readout.text()) is correct
