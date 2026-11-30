@@ -99,7 +99,9 @@ of the internal angle, the tilt, the path and the depth nodes: they describe the
 measurement, and the Check step's marginal prediction and correction use them
 before the retrieval does. The Retrieve stage shows a read-only summary. The
 Synthetic stage generates an SHG trace through the same crystal when it is
-switched on.
+switched on, at the same thickness or, with *Generate at another thickness*, at
+a thickness of its own, so a trace generated through one thickness can be
+retrieved through another.
 
 ## Delay smearing
 

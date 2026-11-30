@@ -323,7 +323,12 @@ Build a test trace (pulse shape, interaction, delays, optional dispersive slab,
 for SHG optionally through the [crystal and beams](#the-shg-crystal-and-the-beams)
 set on the same page, and noise) using {func}`~croak.forward.maketrace`,
 previewed live. Useful for
-trying the workflow without data. Through the crystal, the live preview runs on
+trying the workflow without data. The trace is generated at the crystal's
+thickness unless **Generate at another thickness** under *Generation thickness
+(SHG)* is ticked: then it is generated through its own thickness, while the
+marginal correction and the retrieval keep the crystal panel's, so a trace made
+through one thickness can be retrieved through another to see how sensitive the
+retrieval is to it. Through the crystal, the live preview runs on
 a grid four times coarser in time, which still holds the pulse's spectrum and
 costs a small fraction as much; Continue generates the trace on the full grid. The **duration** is the intensity (power) FWHM
 of the temporal envelope — both Gaussian and sech² honour this convention

@@ -2,7 +2,8 @@
 
 Builds a known pulse (Gaussian or sech², with GDD/TOD/FOD and optional material
 dispersion), simulates a FROG measurement of it (for SHG optionally through the
-nonlinear crystal of the page's crystal panel) on a user-chosen wavelength ×
+nonlinear crystal of the page's crystal panel, at its thickness or one of its
+own) on a user-chosen wavelength ×
 delay sampling, previews the pulse and trace live, and then hands the synthetic
 "measurement" into the normal preprocess → retrieve pipeline (so the retriever
 rediscovers the pulse). The internal computation grid is chosen automatically to
@@ -175,9 +176,30 @@ class StageSynthetic(Stage):
         # this panel as on every Data page: a trace generated through them is
         # then predicted, corrected and retrieved through the same crystal.
         self.crystal_panel = CrystalPanel(state)
-        self.crystal_panel.edited.connect(self._changed)
-        self.crystal_panel.set_shg(self.interaction.currentText() == "shg")
+        self.crystal_panel.edited.connect(self._on_crystal_edited)
         self.controls.addWidget(self.crystal_panel)
+        # The thickness the trace is generated through may differ from the one
+        # it is retrieved through (the panel's): generating through L1 and
+        # retrieving through L2 shows a retrieval's sensitivity to the thickness.
+        # The crystal itself, its angle and the beams stay the panel's.
+        self.generation_box, form = group("Generation thickness (SHG)")
+        self.own_thickness = check(
+            "Generate at another thickness", False, self._on_own_thickness
+        )
+        form.addRow(self.own_thickness)
+        self.generation_thickness = ValueControl(
+            0.0,
+            1000.0,
+            state.retrieve.thickness_um,
+            decimals=1,
+            step=1.0,
+            slider_scale=1.0,
+        )
+        self.generation_thickness.changed.connect(self._changed)
+        self.generation_thickness.setEnabled(False)
+        add_wide_row(form, "thickness (µm)", self.generation_thickness)
+        self.controls.addWidget(self.generation_box)
+        self._show_crystal()
 
         # -- Noise ------------------------------------------------------
         box, form = group("Noise (optional)")
@@ -217,8 +239,41 @@ class StageSynthetic(Stage):
     # -- lifecycle ----------------------------------------------------------
     def on_enter(self):
         # the crystal settings are shared with Retrieve, which may have changed them
-        self.crystal_panel.set_shg(self.interaction.currentText() == "shg")
+        self._show_crystal()
         self._recompute()
+
+    # -- the crystal -----------------------------------------------------------
+    def _show_crystal(self) -> None:
+        """Show the crystal controls for SHG, with the shared settings' values."""
+        shg = self.interaction.currentText() == "shg"
+        self.crystal_panel.set_shg(shg)
+        self.generation_box.setHidden(not shg)
+        self._follow_retrieval_thickness()
+
+    def _follow_retrieval_thickness(self) -> None:
+        """Without an override, show the retrieval's thickness as the generation's."""
+        if not self.own_thickness.isChecked():
+            self.generation_thickness.set_value(self.state.retrieve.thickness_um)
+
+    def _on_crystal_edited(self) -> None:
+        self._follow_retrieval_thickness()
+        self._changed()
+
+    def _on_own_thickness(self, own: bool) -> None:
+        # ticked, it starts from the retrieval's thickness; unticked, follows it
+        self.generation_thickness.setEnabled(own)
+        self._follow_retrieval_thickness()
+        self._changed()
+
+    def generation_thickness_um(self) -> float:
+        """The thickness (µm) the trace is generated through.
+
+        The Data stage's (the retrieval's) unless *Generate at another thickness*
+        is ticked.
+        """
+        if self.own_thickness.isChecked():
+            return self.generation_thickness.value()
+        return self.state.retrieve.thickness_um
 
     def _changed(self, *_):
         self._timer.start()
@@ -266,7 +321,7 @@ class StageSynthetic(Stage):
         # the SHG fundamental sits at 2× the signal wavelength, so a mirrored
         # spectrum window must follow the interaction's omega0 scaling.
         self._sync_spec_mirror()
-        self.crystal_panel.set_shg(self.interaction.currentText() == "shg")
+        self._show_crystal()
         self._changed()
 
     def _on_delay(self, lo, hi):
@@ -452,22 +507,20 @@ class StageSynthetic(Stage):
         """Whether the trace is generated through a crystal of non-zero thickness.
 
         The crystal panel's crystal when it is modelled, as the marginal check
-        and the retrieval will see it.
+        and the retrieval will see it, at :meth:`generation_thickness_um`.
         """
-        p = self.state.retrieve
         return (
             self.interaction.currentText() == "shg"
-            and p.dispersive
-            and p.thickness_um > 0
+            and self.state.retrieve.dispersive
+            and self.generation_thickness_um() > 0
         )
 
     def _crystal_kwargs(self, grid, omega0) -> dict:
         """The forward model's crystal keywords, or none for a thin medium."""
         if not self._crystal_on():
             return {}
-        p = self.state.retrieve
-        thickness = p.thickness_um * 1e-6
-        setup = crystal_setup(p)
+        thickness = self.generation_thickness_um() * 1e-6
+        setup = crystal_setup(self.state.retrieve)
         return {
             "material": setup,
             "thickness": thickness,

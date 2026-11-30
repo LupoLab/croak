@@ -286,3 +286,59 @@ def test_a_crystal_edit_here_drops_a_trace_corrected_through_the_crystal(stage):
     stage.state.tracedata = object()  # a prepared trace, corrected before the edit
     stage.crystal_panel.thickness_spin.setValue(77.0)
     assert stage.state.tracedata is None
+
+
+def test_a_trace_can_be_generated_at_another_thickness_than_retrieved(stage):
+    # The review of #39 (decision 4): generating through L1 and retrieving through
+    # L2 studies a retrieval's sensitivity to the thickness. The crystal itself is
+    # the Data stage's; only the thickness can be overridden here.
+    from croak.forward import maketrace
+    from croak.session.pipeline import crystal_setup
+
+    stage.interaction.setCurrentText("shg")
+    assert not stage.generation_box.isHidden()
+    panel = stage.crystal_panel
+    panel.crystal_check.setChecked(True)
+    panel.thickness_spin.setValue(100.0)
+    # by default the generation follows the retrieval's thickness, and shows it
+    assert not stage.own_thickness.isChecked()
+    assert not stage.generation_thickness.isEnabled()
+    assert stage.generation_thickness.value() == 100.0
+    assert stage.generation_thickness_um() == 100.0
+    stage.own_thickness.setChecked(True)
+    assert stage.generation_thickness.isEnabled()
+    assert stage.generation_thickness.value() == 100.0  # starts from it
+    stage.generation_thickness.spin.setValue(60.0)
+    stage._timer.stop()
+    # generated through 60 um, while the retrieval stays at 100 um
+    assert stage.generation_thickness_um() == 60.0
+    assert stage.state.retrieve.thickness_um == 100.0
+    grid, ew, omega0 = stage._pulse()
+    _, delays, made = stage._signal_trace(grid, ew, omega0)
+    setup = crystal_setup(stage.state.retrieve)
+    expected = maketrace(
+        grid.omega,
+        delays,
+        ew,
+        "shg",
+        material=setup,
+        thickness=60e-6,
+        npoints=setup.depth_points(grid.omega, omega0, 60e-6),
+        omega0=omega0,
+    )
+    pos = grid.omega + 2 * omega0 > 0
+    order = np.argsort(1.0 / (grid.omega + 2 * omega0)[pos])
+    want = expected[pos][order]
+    # the same computation in the same order: equal to rounding
+    np.testing.assert_allclose(made, want, rtol=0.0, atol=1e-12 * want.max())
+    # a zero override is the thin medium, whatever the retrieval's thickness
+    stage.generation_thickness.spin.setValue(0.0)
+    assert stage._crystal_kwargs(grid, omega0) == {}
+    # a retrieval edit leaves the override alone; unticked, it follows again
+    panel.thickness_spin.setValue(80.0)
+    assert stage.generation_thickness_um() == 0.0
+    stage.own_thickness.setChecked(False)
+    assert stage.generation_thickness.value() == 80.0
+    assert stage.generation_thickness_um() == 80.0
+    stage.interaction.setCurrentText("pg")
+    assert stage.generation_box.isHidden()
