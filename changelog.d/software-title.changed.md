@@ -1,0 +1,1 @@
+The software record in `CITATION.cff` and `.zenodo.json` now carries the full name, "croak: Complete Retrieval by Optimisation and Adjoint Kernels", so the Zenodo record of each release takes that title.

@@ -3,7 +3,7 @@ message: >-
   If you use croak in published work, please cite the paper
   (preferred-citation below), and this record for the software itself.
 type: software
-title: "croak: complete retrieval of ultrashort laser pulses from FROG traces"
+title: "croak: Complete Retrieval by Optimisation and Adjoint Kernels"
 version: 0.4.0
 authors:
   - family-names: Travers
