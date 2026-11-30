@@ -202,8 +202,12 @@ class UniaxialCrystal:
 
 
 #: Names of the built-in crystals. Each uses optmat's recommended models of its
-#: ordinary and extraordinary rays (``optmat.solid.models.registry.default_model``),
-#: which state their sources and validity ranges.
+#: ordinary and extraordinary rays (``optmat.solid.models.registry.default_model``).
+#: BBO: the Sellmeier equations of Tamošauskas et al., Opt. Mater. Express 8, 1410
+#: (2018), doi:10.1364/OME.8.001410, Eq. (1), valid over 0.188-5.2 µm. optmat
+#: reads their wavelengths as relative to air, so its indices lie about 4.5e-4
+#: above the printed formula read in vacuum; that choice moves the 800 nm Type I
+#: phase-matching angle from 29.211° (vacuum) to 29.226°, the value croak gives.
 CRYSTALS: tuple[str, ...] = ("BBO",)
 
 

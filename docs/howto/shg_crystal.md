@@ -44,7 +44,12 @@ estimates. The retrieved field is the field at the crystal's entrance face.
 
 - **The crystal.** {func}`~croak.crystals.builtin_crystal` gives a built-in crystal
   ({data}`~croak.crystals.CRYSTALS`) with optmat's recommended indices of both
-  rays; BBO uses Tamošauskas et al. (2018), valid from 188 nm to 5.2 µm. Any
+  rays; BBO uses Tamošauskas et al., Opt. Mater. Express 8, 1410 (2018),
+  [doi:10.1364/OME.8.001410](https://doi.org/10.1364/OME.8.001410), valid from
+  188 nm to 5.2 µm. optmat reads that formula's wavelengths as relative to air,
+  which puts the 800 nm Type I phase-matching angle at 29.226° (29.211° read in
+  vacuum); that it matches a 29.2° cut is a consistency check, not an
+  independent validation. Any
   other uniaxial crystal can be described with
   {class}`~croak.crystals.UniaxialCrystal` and two index functions.
 - **Its angle.** Give the cut angle $\theta_c$ (optic axis to face normal) and

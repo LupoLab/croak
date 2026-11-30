@@ -488,10 +488,13 @@ def test_tilt_field_error_needs_a_delay():
 
 
 def test_builtin_bbo_phase_matches_800_nm_at_the_papers_cut():
-    # Tamosauskas et al. 2018 (optmat's recommended BBO, both rays) give the
-    # collinear Type I SHG angle of 800 nm as 29.23 degrees, consistent with the
-    # paper's nominal 29.2 degree cut; optmat pins 29.226 (TC-1095). The tilt
-    # solve converges far below the 1e-3 degree tolerance.
+    # Tamosauskas et al., Opt. Mater. Express 8, 1410 (2018) (optmat's
+    # recommended BBO, both rays) give the collinear Type I SHG angle of 800 nm
+    # as 29.226 degrees with optmat's air-relative reading of the formula
+    # (29.211 read in vacuum); optmat pins 29.226 (TC-1095). Matching the
+    # paper's nominal 29.2 degree cut is a consistency check, not an independent
+    # one: the formula was fitted partly to phase-matching data of such crystals.
+    # The tilt solve converges far below the 1e-3 degree tolerance.
     bbo = crystals.builtin_crystal("BBO")
     setup = CrystalSetup(bbo, math.radians(29.2), phase_match_wavelength=800e-9)
     assert math.degrees(setup.internal_angle(W0)) == pytest.approx(29.226, abs=1e-3)
