@@ -165,6 +165,7 @@ def test_stage_preprocess_async_preview_then_exact_refine(loaded, qtbot):
 
 def test_stage_preprocess_ignores_superseded_and_reports_failed_results(loaded):
     loaded._req_id = 5
+    loaded._generation = loaded.state.tracedata_generation  # as apply() records
     loaded._on_preprocess_done(object(), 4, True)  # stale: ignored
     loaded._on_preprocess_failed("old error", 4)
     assert loaded.state.tracedata is None
@@ -174,9 +175,30 @@ def test_stage_preprocess_ignores_superseded_and_reports_failed_results(loaded):
     assert loaded.numbers.values["Grid"].text() == "–"  # no grid to describe
 
 
+def test_stage_preprocess_drops_a_run_started_before_the_trace_was_dropped(
+    loaded, qtbot
+):
+    # The review of #39: toggling the correction on Check (or editing the crystal
+    # on Data) while a Prepare runs drops the trace, but the run then stored one
+    # built from the old settings, and on_enter kept it.
+    loaded.apply()
+    assert loaded._workers
+    loaded.state.invalidate_tracedata()
+    qtbot.waitUntil(lambda: not loaded._workers, timeout=20000)
+    assert loaded.state.tracedata is None
+    # and its failure is not reported either
+    loaded._on_preprocess_failed("old error", loaded._req_id)
+    assert loaded.status_label.text() == "Preprocessing…"
+    # a run started after the drop is stored as usual
+    loaded.apply()
+    qtbot.waitUntil(lambda: not loaded._workers, timeout=20000)
+    assert loaded.state.tracedata is not None
+
+
 def test_stage_preprocess_fast_result_without_pending_does_not_refine(loaded):
     td = build_tracedata(loaded.state.preproc, loaded.state.load_data)
     loaded._pending = None
+    loaded._generation = loaded.state.tracedata_generation  # as apply() records
     loaded._on_preprocess_done(td, loaded._req_id, True)
     assert loaded.state.tracedata is td
     assert loaded._workers == []

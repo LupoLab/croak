@@ -77,6 +77,10 @@ class WizardState(QObject):
         self.file_datasets: FileDatasets | None = None  # FROG file datasets
         self.load_data: dict | None = None  # lam, tau, trace, lam_spec, Ilam_spec
         self.tracedata: TraceData | None = None
+        # Bumped whenever the prepared trace is dropped (set_load_data,
+        # invalidate_tracedata): a Prepare worker started before then built its
+        # trace from the old settings, and checks this to drop its result.
+        self.tracedata_generation = 0
         self.result: RetrievalResult | None = None
         self.processed: ProcessedResult | None = None
         self.uncertainty_result: UncertaintyResult | None = None  # most recent
@@ -133,6 +137,7 @@ class WizardState(QObject):
 
     def set_load_data(self, data) -> None:
         self.load_data = data
+        self.tracedata_generation += 1
         self.tracedata = None
         self.result = None
         self.processed = None
@@ -143,8 +148,11 @@ class WizardState(QObject):
 
         For a setting that changes how the trace is prepared but is not on the
         Prepare stage (the marginal correction, the crystal it corrects through),
-        so that Prepare recomputes on entry instead of keeping a stale trace.
+        so that Prepare recomputes on entry instead of keeping a stale trace. A
+        Prepare still running is superseded too (:attr:`tracedata_generation`),
+        also when no trace has been stored yet.
         """
+        self.tracedata_generation += 1
         if self.tracedata is None:
             return
         self.tracedata = None
