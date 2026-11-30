@@ -6,6 +6,19 @@ semantic versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- The software record in `CITATION.cff` and `.zenodo.json` now carries the full name, "croak: Complete Retrieval by Optimisation and Adjoint Kernels", so the Zenodo record of each release takes that title.
+- The independent fundamental spectrum is windowed by its own wavelength range, `lams_lims` in `load_and_clean` (λs in the Prepare stage; `lams_min_nm`/`lams_max_nm` in a session), instead of the trace window λm mapped through the interaction's carrier scaling. It defaults to the spectrum's full extent, so an SHG spectrum is no longer cut by twice the trace window, and the spectrum's outer wings now reach the spectral regularisation target and the initial guess unless λs is narrowed. This applies to PG and SD too: `load_and_clean` without `lams_lims` no longer tapers the spectrum at λm. Session files are now `options_version = 3`; a session saved by an earlier croak reads back with λs set to its λm mapped to the fundamental (×2 for SHG), so it prepares its spectrum exactly as before (#23).
+
+### Changed (breaking)
+
+- `auto_third_order_exponent` takes `trace_window` (the trace marginal's wavelengths) and `spectrum_window` (the independent spectrum's; default its full range, where `window` used to apply 210-1000 nm to both) in place of the single `window`, and the marginal-check stage has a trust region for each. The spectrum's region in the GUI defaults to the spectrum's full range, measured or not, so a spectrum crossing 1 µm is no longer clipped at 1000 nm; the trace's region still defaults to 190-1000 nm for a measured trace. Replace `window=w` with `trace_window=w`, and pass `spectrum_window=w` as well to reproduce the old behaviour exactly (#23).
+
+### Fixed
+
+- The post-retrieval spectral window no longer removes the whole retrieved field for SHG: the session pipeline and the retrieve stage now window with `TraceData.fundamental_window` (for SHG the spectrum window λs, for PG/SD the trace window λm as before) rather than the trace window, which for SHG lies at the second harmonic (#22).
+
 ## [0.4.0] - 2026-11-06
 
 ### Added
