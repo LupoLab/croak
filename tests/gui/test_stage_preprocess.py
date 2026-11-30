@@ -264,13 +264,13 @@ def _correct_through_a_crystal(stage):
 def test_stage_preprocess_corrects_through_the_data_stages_crystal(
     loaded, monkeypatch, qtbot
 ):
-    from croak.crystals import PhaseMatching
+    from croak.crystals import CrystalSetup
 
     _correct_through_a_crystal(loaded)
     seen = []
 
-    def build(params, data, *, crystal=None, fast_baseline=False):
-        seen.append(crystal)
+    def build(params, data, *, material=None, thickness=0.0, fast_baseline=False):
+        seen.append((material, thickness))
         raise ValueError("stop after the call")
 
     monkeypatch.setattr(stage_preprocess.pipeline, "build_tracedata", build)
@@ -280,10 +280,10 @@ def test_stage_preprocess_corrects_through_the_data_stages_crystal(
     loaded.apply()
     qtbot.waitUntil(lambda: not loaded._workers, timeout=20000)
     assert len(seen) == 2
-    for crystal in seen:
-        assert isinstance(crystal, PhaseMatching)
-        assert crystal.thickness == pytest.approx(50e-6)
-    assert loaded._pending[2] is seen[1]
+    for material, thickness in seen:
+        assert isinstance(material, CrystalSetup)
+        assert thickness == pytest.approx(50e-6)
+    assert loaded._pending[2:] == seen[1]
 
 
 def test_stage_preprocess_reports_an_invalid_crystal(loaded):

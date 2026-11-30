@@ -224,7 +224,8 @@ class StagePreprocess(Stage):
         # bottleneck, but both used to block the UI thread on every change.
         self._req_id = 0  # bumped per recompute; stale worker results are ignored
         self._workers: list[PreprocessWorker] = []
-        self._pending: tuple | None = None  # (params, data, crystal) to refine
+        # (params, data, material, thickness) to refine
+        self._pending: tuple | None = None
         # Debounce: coalesce rapid slider/spin changes into one recompute.
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -668,8 +669,9 @@ class StagePreprocess(Stage):
         self._req_id += 1
         # The crystal the marginal correction targets is resolved now too, from
         # the Data stage's crystal settings, so the snapshot is complete.
+        thickness = self.state.retrieve.thickness_um * 1e-6
         try:
-            crystal = pipeline.correction_crystal(
+            material = pipeline.correction_medium(
                 params, self.state.retrieve, data["interaction"]
             )
         except ValueError as exc:
@@ -682,19 +684,27 @@ class StagePreprocess(Stage):
         if block:
             try:
                 # exact, full-resolution
-                td = pipeline.build_tracedata(params, data, crystal=crystal)
+                td = pipeline.build_tracedata(
+                    params, data, material=material, thickness=thickness
+                )
             except Exception as exc:
                 self.set_status(f"Preprocess failed: {exc}", "error")
                 return
             self._show_tracedata(td)
             return
-        self._dispatch(params, data, crystal, self._req_id, fast=True)
+        self._dispatch(params, data, material, thickness, self._req_id, fast=True)
 
-    def _dispatch(self, params, data, crystal, rid, *, fast):
+    def _dispatch(self, params, data, material, thickness, rid, *, fast):
         """Launch an off-thread preprocess (``fast`` ⇒ coarse baseline preview)."""
-        self._pending = (params, data, crystal)
+        self._pending = (params, data, material, thickness)
         worker = PreprocessWorker(
-            params, data, rid, parent=self, crystal=crystal, fast=fast
+            params,
+            data,
+            rid,
+            parent=self,
+            material=material,
+            thickness=thickness,
+            fast=fast,
         )
         worker.finished_ok.connect(self._on_preprocess_done)
         worker.failed.connect(self._on_preprocess_failed)
@@ -767,8 +777,8 @@ class StagePreprocess(Stage):
             # Refine to the exact baseline, reusing the same request id so a later
             # parameter change supersedes it; the committed trace ends up exact.
             if self._pending is not None:
-                params, data, crystal = self._pending
-                self._dispatch(params, data, crystal, req_id, fast=False)
+                params, data, material, thickness = self._pending
+                self._dispatch(params, data, material, thickness, req_id, fast=False)
         else:
             # Exact refinement: replace the stored trace (used for retrieval/save)
             # without a redraw — visually identical to the preview already shown.

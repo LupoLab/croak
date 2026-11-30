@@ -35,11 +35,12 @@ class PreprocessWorker(QThread):
     filtering/regridding in a thread and hands the result back via a signal; the
     (main-thread) caller does the plotting. ``params`` is a snapshot the caller
     takes (so later slider changes can't mutate an in-flight run) and ``data``
-    holds read-only arrays. ``crystal`` is the SHG crystal the marginal correction
-    targets (:func:`croak.session.pipeline.correction_crystal`), resolved by the
-    caller with the snapshot. ``request_id`` lets the caller ignore superseded
-    results. ``fast`` selects the coarse, interactive-preview baseline (the caller
-    then refines to the exact baseline once the user settles).
+    holds read-only arrays. ``material`` and ``thickness`` (m) are the SHG crystal
+    the marginal correction targets
+    (:func:`croak.session.pipeline.correction_medium`), resolved by the caller with
+    the snapshot. ``request_id`` lets the caller ignore superseded results.
+    ``fast`` selects the coarse, interactive-preview baseline (the caller then
+    refines to the exact baseline once the user settles).
 
     Signals
     -------
@@ -54,12 +55,21 @@ class PreprocessWorker(QThread):
     failed = Signal(str, int)
 
     def __init__(
-        self, params, data, request_id, parent=None, *, crystal=None, fast=False
+        self,
+        params,
+        data,
+        request_id,
+        parent=None,
+        *,
+        material=None,
+        thickness=0.0,
+        fast=False,
     ):
         super().__init__(parent)
         self._params = params
         self._data = data
-        self._crystal = crystal
+        self._material = material
+        self._thickness = thickness
         self._id = int(request_id)
         self._fast = bool(fast)
 
@@ -68,7 +78,8 @@ class PreprocessWorker(QThread):
             td = pipeline.build_tracedata(
                 self._params,
                 self._data,
-                crystal=self._crystal,
+                material=self._material,
+                thickness=self._thickness,
                 fast_baseline=self._fast,
             )
         except Exception as exc:

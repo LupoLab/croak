@@ -138,22 +138,22 @@ prediction must include the phase matching, or the correction divides it out and
 the crystal model applies it a second time; give the correction the crystal:
 
 ```python
-from croak.crystals import PhaseMatching
-
 td = croak.preprocess.load_and_clean(
     ..., lam_spec=lam_spec, Ilam_spec=Ilam_spec,
-    marginal_correct=True, marginal_crystal=PhaseMatching(crystal, thickness),
+    marginal_correct=True, marginal_material=crystal, marginal_thickness=thickness,
 )
 ```
 
-A retrieval of the corrected trace must use the same crystal and thickness, and
-refuses anything else ({func}`~croak.pipeline.check_marginal_correction`). A
+A retrieval of the corrected trace must model the same marginal, so the same
+crystal and thickness, and refuses anything else
+({func}`~croak.pipeline.check_marginal_correction`); settings that do not change
+the marginal, such as the delayed beam's side, are accepted. A
 session does this by itself: with `marginal_correct` on, the correction uses the
 retrieval's crystal, and the check runs for the retrieval and for every
 uncertainty method. The uncertainty functions take the trace as an array and
 cannot check it: with the API, call
-{func}`~croak.pipeline.check_marginal_correction` before them. The marginal checks predict through
-the crystal in the same way; see
+{func}`~croak.pipeline.check_marginal_correction` before them. The marginal checks
+predict through the crystal in the same way; see
 [Marginal consistency checks](marginal_checks.md#through-an-shg-crystal).
 
 ## What is not modelled yet

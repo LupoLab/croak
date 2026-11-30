@@ -32,7 +32,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QSplitter, QWidget
 
 from .. import io
-from ..crystals import PhaseMatching
+from ..crystals import CrystalSetup
 from ..marginal_checks import (
     MarginalPrediction,
     auto_third_order_exponent,
@@ -50,7 +50,7 @@ from ..preprocess import (
 from ..session.pipeline import (
     assemble_load_data,
     assemble_simulated_load_data,
-    marginal_crystal,
+    marginal_medium,
     pulse_carrier,
 )
 from .base import Stage
@@ -231,17 +231,17 @@ class StageMarginalCheck(Stage):
         self.apply_help()
 
     # -- the SHG crystal ----------------------------------------------------
-    def _prediction_crystal(self, interaction: str) -> tuple[PhaseMatching | None, str]:
+    def _prediction_crystal(self, interaction: str) -> tuple[CrystalSetup | None, str]:
         """The crystal the marginal is predicted through, and a note on it.
 
         The crystal set on the Data stage for an SHG trace when it is modelled
-        (:func:`croak.session.pipeline.marginal_crystal`), so the prediction, the
+        (:func:`croak.session.pipeline.marginal_medium`), so the prediction, the
         correction and the retrieval describe one medium. Settings that give no
         valid crystal fall back to the thin-medium prediction, and the note says
         so; it is ``""`` otherwise.
         """
         try:
-            crystal = marginal_crystal(self.state.retrieve, interaction)
+            crystal = marginal_medium(self.state.retrieve, interaction)
         except ValueError as exc:
             return None, (
                 f"⚠ the crystal set on the Data stage is not valid ({exc}): "
@@ -249,10 +249,10 @@ class StageMarginalCheck(Stage):
             )
         return crystal, ""
 
-    def _medium_label(self, crystal: PhaseMatching | None, interaction: str) -> str:
+    def _medium_label(self, crystal: CrystalSetup | None, interaction: str) -> str:
         """Name the prediction: through the crystal, thin-medium SHG, or none."""
         if crystal is not None:
-            return f"through the crystal, {crystal.thickness / 1e-6:g} µm"
+            return f"through the crystal, {self.state.retrieve.thickness_um:g} µm"
         return "thin medium" if interaction == "shg" else ""
 
     # -- loader coupling ----------------------------------------------------
@@ -664,7 +664,7 @@ class StageMarginalCheck(Stage):
 
     def _predict_through(
         self, omega: np.ndarray, s_omega: np.ndarray, interaction: str
-    ) -> tuple[MarginalPrediction, PhaseMatching | None, str]:
+    ) -> tuple[MarginalPrediction, CrystalSetup | None, str]:
         """Predict the marginal through the Data stage's crystal, else thin.
 
         Returns the prediction, the crystal it went through (``None`` for the
@@ -680,7 +680,8 @@ class StageMarginalCheck(Stage):
                     omega,
                     s_omega,
                     interaction,
-                    crystal=crystal,
+                    material=crystal,
+                    thickness=self.state.retrieve.thickness_um * 1e-6,
                     omega0=pulse_carrier(self.state.preproc),
                 )
             except ValueError as exc:

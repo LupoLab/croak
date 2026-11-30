@@ -207,7 +207,7 @@ def test_a_crystal_refuses_a_marginal_corrected_trace(crystal_tracedata):
 def test_a_slab_accepts_a_marginal_corrected_trace(material):
     # a slab (or no medium) models no phase-matching response to apply twice
     check_marginal_correction(
-        SimpleNamespace(marginal_corrected=True, marginal_crystal=None), material
+        SimpleNamespace(marginal_corrected=True, marginal_medium=None), material
     )
 
 

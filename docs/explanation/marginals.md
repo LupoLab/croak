@@ -187,16 +187,23 @@ What the result says:
   $\operatorname{sinc}^2[(\Delta k + \kappa\delta)P/2] +
   \operatorname{sinc}^2[(\Delta k - \kappa\delta)P/2]$ with $\delta = \Omega_1-\Omega_2$,
   is even in $\kappa$, so the sign of $\kappa$ does not matter.
-- **Smearing leaves it unchanged:** it convolves the trace along delay with a kernel
-  of unit area, which does not change the delay integral.
+- **Delay smearing leaves it unchanged:** the geometric smearing convolves the
+  trace along delay with a kernel of unit area, which does not change its integral
+  over delay, so the frequency marginal is the same with smearing as without, here
+  as in the thin case.
 - **Zero thickness:** the model then has no depth integral (one node of unit
   weight), and $M = a^2\,(S*S)$, the thin-medium marginal times the prefactor.
+- **Absorption:** outside the crystal's transparency range the model transmits
+  no fundamental (its transmission is zero in both arms), so a pair with such a
+  component generates nothing and drops out of the sum, whatever the spectrum
+  there.
 - **The assumptions are the thin case's:** the delay scan holds the whole trace,
   which in a crystal includes the walk-off's tails, and the whole beam is
   collected, as the model assumes.
 
 The same $M$ is the target of the marginal correction for a crystal trace
-({func}`croak.marginal_checks.apply_marginal_correction` with a crystal): the
+({func}`croak.marginal_checks.apply_marginal_correction` with the crystal as
+`material`): the
 correction then takes out the spectral response the model does not describe and
 keeps the phase matching, which the retrieval's crystal model supplies.
 

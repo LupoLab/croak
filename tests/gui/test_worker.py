@@ -39,18 +39,18 @@ class _Recorder:
 def test_preprocess_worker_emits_result_with_request_id_and_mode(monkeypatch):
     seen = {}
 
-    def build(params, data, crystal, fast_baseline):
+    def build(params, data, material, thickness, fast_baseline):
         seen["fast"] = fast_baseline
-        seen["crystal"] = crystal
+        seen["medium"] = (material, thickness)
         return ("td", params, data)
 
     monkeypatch.setattr(worker_mod.pipeline, "build_tracedata", build)
     # the crystal the caller resolved with its snapshot goes to the build
-    w = PreprocessWorker("p", "d", 7, crystal="crystal", fast=True)
+    w = PreprocessWorker("p", "d", 7, material="crystal", thickness=5e-6, fast=True)
     rec = _Recorder(w, "finished_ok", "failed")
     w.run()
     assert seen["fast"] is True
-    assert seen["crystal"] == "crystal"
+    assert seen["medium"] == ("crystal", 5e-6)
     assert rec.named("finished_ok") == [(("td", "p", "d"), 7, True)]
     assert rec.named("failed") == []
 

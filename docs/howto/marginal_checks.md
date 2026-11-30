@@ -101,14 +101,13 @@ collection effects.
 
 In a crystal of tens of µm the phase matching filters the SHG marginal strongly,
 so the thin-medium $S*S$ would flag a correct trace. Give the prediction the
-crystal ({class}`croak.crystals.PhaseMatching`: a
-{class}`~croak.crystals.CrystalSetup` and its thickness) and the carrier the
-retrieval uses, and it becomes the crystal model's own marginal
-({func}`croak.crystals.shg_marginal`):
+crystal as `material` (a {class}`~croak.crystals.CrystalSetup`, as the solvers
+take it), its `thickness` and the carrier the retrieval uses, and it becomes the
+crystal model's own marginal ({func}`croak.crystals.shg_marginal`):
 
 ```python
 import math
-from croak.crystals import CrystalSetup, PhaseMatching, builtin_crystal
+from croak.crystals import CrystalSetup, builtin_crystal
 from croak.geometry import TwoBeamGeometry
 
 crystal = CrystalSetup(
@@ -118,8 +117,9 @@ crystal = CrystalSetup(
     geometry=TwoBeamGeometry(beam_separation=5e-3, focal_length=0.2),
     polarization="parallel",
 )
-pm = PhaseMatching(crystal, thickness=50e-6)
-pred = mc.predicted_marginal(omega, S, "shg", crystal=pm, omega0=omega0)
+pred = mc.predicted_marginal(
+    omega, S, "shg", material=crystal, thickness=50e-6, omega0=omega0
+)
 pred.centroid, pred.rms_width   # of the crystal's marginal, still hard checks
 ```
 
@@ -127,7 +127,10 @@ The centroid and width are no longer $2\bar\omega_S$ and $\sqrt2\,\sigma_S$ but
 those of the computed marginal; for the crystal model they are as exact as the
 thin-medium ones. The `omega0` is the retrieval grid's carrier
 (`td.omega0_pulse`; the middle of the retrieval band), at which an explicit tilt is
-refracted and the path and delay drift are taken.
+refracted and the path and delay drift are taken. It is the grid's, not the
+crystal's, so it is an argument of its own, as it is for the forward model. A
+material name or `None` gives the thin-medium prediction: SHG through an
+isotropic slab is the thin model.
 
 The **marginal correction** can target the same prediction. Load the trace with
 the crystal it was measured through:
@@ -136,20 +139,27 @@ the crystal it was measured through:
 td = croak.preprocess.load_and_clean(
     trace, lam, delays, "shg", lam_min=600e-9, lam_max=1100e-9,
     lam_spec=lam_spec, Ilam_spec=Ilam_spec,
-    marginal_correct=True, marginal_crystal=pm,
+    marginal_correct=True, marginal_material=crystal, marginal_thickness=50e-6,
 )
 ```
 
 Each frequency row is then rescaled onto the crystal's marginal, which removes
 what the model leaves out (the spectrometer's and detector's response, the
 dispersion of the nonlinear coefficient, the beams' overlap) and keeps the phase
-matching for the retrieval's crystal model to describe. `td.marginal_crystal`
-records the crystal, and {func}`~croak.pipeline.retrieve_from_tracedata` refuses to
-retrieve a corrected trace through any other medium: a thin-medium correction
+matching for the retrieval's crystal model to describe. `td.marginal_medium` and
+`td.marginal_thickness` record the crystal and its thickness, and
+{func}`~croak.pipeline.retrieve_from_tracedata` refuses to retrieve a corrected
+trace through a medium with another marginal
+({func}`~croak.pipeline.check_marginal_correction`): a thin-medium correction
 divides out the phase matching, which a crystal model would apply again, and a
-crystal correction leaves in a filter a thin model cannot reproduce. A session
-uses the retrieval's crystal for the correction
-({func}`croak.session.pipeline.correction_crystal`), so the two cannot disagree.
+crystal correction leaves in a filter a thin model cannot reproduce. The check
+compares the marginals the two predict, to
+{data}`~croak.pipeline.MARGINAL_MATCH_TOLERANCE` of the peak, not the crystal
+objects, so settings that leave the marginal unchanged are accepted: the other
+delayed beam, another beam diameter, the angle given by tilt rather than by
+phase-matched wavelength, or the same crystal built again. A session uses the
+retrieval's crystal for the correction
+({func}`croak.session.pipeline.correction_medium`), so the two cannot disagree.
 
 The correction relies on the same assumption as the check: the delay scan holds
 the whole trace. A crystal's walk-off lengthens the trace in delay, so check that

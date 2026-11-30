@@ -186,8 +186,8 @@ def test_stage_marginal_check_invalid_crystal_falls_back_to_thin(stage):
 def test_stage_marginal_check_crystal_without_a_marginal_falls_back(stage, monkeypatch):
     real = stage_marginal_check.predicted_marginal
 
-    def thin_only(*args, crystal=None, **kwargs):
-        if crystal is not None:
+    def thin_only(*args, material=None, thickness=0.0, **kwargs):
+        if material is not None:
             raise ValueError("the spectrum generates no SHG through the crystal")
         return real(*args, **kwargs)
 

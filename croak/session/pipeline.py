@@ -29,7 +29,6 @@ from ..crystals import (
     CrystalApproximationWarning,
     CrystalSetup,
     DelayedBeam,
-    PhaseMatching,
     Polarization,
     builtin_crystal,
     tilt_field_error,
@@ -92,8 +91,8 @@ __all__ = [
     "covariance_kwargs",
     "run_uncertainty",
     "crystal_setup",
-    "marginal_crystal",
-    "correction_crystal",
+    "marginal_medium",
+    "correction_medium",
     "pulse_carrier",
     "retrieval_medium",
     "retrieval_npoints",
@@ -710,7 +709,8 @@ def build_tracedata(
     p: PreprocParams,
     data: dict,
     *,
-    crystal: PhaseMatching | None = None,
+    material: Medium | None = None,
+    thickness: float = 0.0,
     fast_baseline: bool = False,
 ) -> TraceData:
     """Clean and regrid a loaded trace into a :class:`~croak.preprocess.TraceData`.
@@ -718,10 +718,10 @@ def build_tracedata(
     Maps the (nm/fs) preprocess parameters onto
     :func:`croak.preprocess.load_and_clean` SI arguments.
 
-    ``crystal`` is the SHG crystal the trace was measured through
-    (:func:`marginal_crystal`); the marginal correction, when ``p.marginal_correct``
-    asks for it, then targets the crystal model's marginal. It is not used
-    otherwise.
+    ``material`` and ``thickness`` (m) are the SHG crystal the trace was measured
+    through (:func:`correction_medium`); the marginal correction, when
+    ``p.marginal_correct`` asks for it, then targets the crystal model's
+    marginal. They are not used otherwise, and ``None`` is the thin medium.
 
     ``fast_baseline`` (off by default) solves the arPLS baseline on a coarse delay
     grid and skips near-zero rows — a ~3× speedup at ~1 % baseline difference,
@@ -761,7 +761,8 @@ def build_tracedata(
         subsample=p.subsample_tau if p.use_subsample else None,
         threshold=p.threshold if p.use_threshold else None,
         marginal_correct=p.marginal_correct,
-        marginal_crystal=crystal if p.marginal_correct else None,
+        marginal_material=material if p.marginal_correct else None,
+        marginal_thickness=thickness,
         prefilter=p.prefilter,
         lam_spec=data["lam_spec"],
         Ilam_spec=data["Ilam_spec"],
@@ -953,30 +954,32 @@ def crystal_setup(p: RetrieveParams) -> CrystalSetup:
     )
 
 
-def marginal_crystal(p: RetrieveParams, interaction: str) -> PhaseMatching | None:
+def marginal_medium(p: RetrieveParams, interaction: str) -> CrystalSetup | None:
     """Return the crystal an SHG trace's marginal is predicted through, if any.
 
-    The retrieval's crystal and thickness (:func:`crystal_setup`) for an SHG trace
-    with ``dispersive`` set, so that the marginal correction and the retrieval
-    always describe the same medium; ``None`` otherwise.
+    The retrieval's crystal (:func:`crystal_setup`) for an SHG trace with
+    ``dispersive`` set, at the retrieval's thickness ``p.thickness_um``, so that
+    the marginal prediction, the correction and the retrieval always describe the
+    same medium; ``None`` (the thin medium) otherwise.
     """
     if not p.dispersive or get_interaction(interaction).name != "shg":
         return None
-    return PhaseMatching(crystal_setup(p), p.thickness_um * 1e-6)
+    return crystal_setup(p)
 
 
-def correction_crystal(
+def correction_medium(
     preproc: PreprocParams, retrieve: RetrieveParams, interaction: str
-) -> PhaseMatching | None:
+) -> CrystalSetup | None:
     """Return the crystal :func:`build_tracedata` corrects the marginal through.
 
-    :func:`marginal_crystal` when ``preproc.marginal_correct`` asks for a
+    :func:`marginal_medium` when ``preproc.marginal_correct`` asks for a
     correction, ``None`` otherwise (so crystal settings that do not describe a
-    valid crystal fail only when they are used).
+    valid crystal fail only when they are used). Its thickness is
+    ``retrieve.thickness_um``.
     """
     if not preproc.marginal_correct:
         return None
-    return marginal_crystal(retrieve, interaction)
+    return marginal_medium(retrieve, interaction)
 
 
 def pulse_carrier(p: PreprocParams) -> float:
@@ -1659,7 +1662,7 @@ def run_uncertainty(
                 "the thickness uncertainty needs dispersive propagation: switch on "
                 "the slab, or for SHG the crystal, whose thickness is uncertain"
             )
-        if td.marginal_crystal is not None:
+        if td.marginal_medium is not None:
             # each draw would retrieve at another thickness a trace whose marginal
             # was put onto the central thickness's prediction
             raise ValueError(

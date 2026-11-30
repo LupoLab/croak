@@ -44,13 +44,17 @@ OUTPUT = {output!r}
 _LOAD_STEPS: dict[str, str] = {
     "experimental": (
         "data = assemble_load_data(load)\n"
-        "crystal = correction_crystal(preproc, retrieve, data['interaction'])\n"
-        "tracedata = build_tracedata(preproc, data, crystal=crystal)"
+        "medium = correction_medium(preproc, retrieve, data['interaction'])\n"
+        "tracedata = build_tracedata(\n"
+        "    preproc, data, material=medium, thickness=retrieve.thickness_um * 1e-6\n"
+        ")"
     ),
     "simulated": (
         "data = assemble_simulated_load_data(simulated)\n"
-        "crystal = correction_crystal(preproc, retrieve, data['interaction'])\n"
-        "tracedata = build_tracedata(preproc, data, crystal=crystal)"
+        "medium = correction_medium(preproc, retrieve, data['interaction'])\n"
+        "tracedata = build_tracedata(\n"
+        "    preproc, data, material=medium, thickness=retrieve.thickness_um * 1e-6\n"
+        ")"
     ),
     # Keep the lightweight display/truth bundle alongside the native-grid trace:
     # ``data['truth']`` carries the complex ModelPNPS seed when requested.
@@ -64,11 +68,11 @@ _LOAD_STEPS: dict[str, str] = {
 _LOAD_IMPORTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "experimental": (
         ("LoadParams",),
-        ("assemble_load_data", "build_tracedata", "correction_crystal"),
+        ("assemble_load_data", "build_tracedata", "correction_medium"),
     ),
     "simulated": (
         ("SimulatedLoadParams",),
-        ("assemble_simulated_load_data", "build_tracedata", "correction_crystal"),
+        ("assemble_simulated_load_data", "build_tracedata", "correction_medium"),
     ),
     "simulated-raw": (
         ("SimulatedLoadParams",),
