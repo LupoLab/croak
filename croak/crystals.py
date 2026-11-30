@@ -556,11 +556,47 @@ class CrystalSetup:
         return theta
 
     def internal_tilt(self, omega0: float) -> float:
-        r"""Return the internal tilt :math:`\theta - \theta_c` (rad)."""
+        r"""Return the internal tilt :math:`\theta - \theta_c` (rad).
+
+        Parameters
+        ----------
+        omega0 : float
+            Pulse carrier (rad/s), ``> 0``; as for :meth:`internal_angle`.
+
+        Returns
+        -------
+        float
+            :math:`\gamma_\mathrm{int} = \theta - \theta_c` (rad): the angle,
+            inside the crystal, between the beams' bisector and the face normal.
+
+        Raises
+        ------
+        ValueError
+            As :meth:`internal_angle`.
+        """
         return self.internal_angle(omega0) - self.cut_angle
 
     def external_tilt(self, omega0: float) -> float:
-        r"""External tilt :math:`\gamma` (rad): the given one, or the one solved."""
+        r"""Return the external tilt :math:`\gamma` (rad), given or solved.
+
+        Parameters
+        ----------
+        omega0 : float
+            Pulse carrier (rad/s), ``> 0``; as for :meth:`internal_angle`.
+
+        Returns
+        -------
+        float
+            The ``tilt`` given, or the tilt outside the crystal that gives the
+            phase-matching internal angle: :math:`\sin\gamma = n
+            \sin\gamma_\mathrm{int}`, with :math:`n` the ordinary index at
+            ``phase_match_wavelength``.
+
+        Raises
+        ------
+        ValueError
+            As :meth:`internal_angle`, when the tilt is solved.
+        """
         if self.tilt is not None:
             return self.tilt
         # internal_tilt has checked that this is reachable
