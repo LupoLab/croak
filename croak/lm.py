@@ -75,10 +75,10 @@ class LM(Retriever):
     material, thickness, npoints, omega0, quadrature
         Dispersive-slab parameters; see :class:`croak.forward.ForwardModel`.
     smearing : SmearingKernel or None, optional
-        Geometric time-smearing kernel of a non-collinear BOXCARS geometry
-        (default ``None`` = off): a BOXCARS kernel for PG (TG) and SD, or the
-        two-beam kernel for SHG. See :mod:`croak.smearing`
-        and :doc:`/howto/geometric_smearing`.
+        Geometric time-smearing kernel of a non-collinear geometry (default
+        ``None`` = off): a BOXCARS kernel for PG (TG) and SD, or the two-beam
+        kernel for SHG (:func:`~croak.smearing.shg_two_beam_kernel`). See
+        :mod:`croak.smearing` and :doc:`/howto/geometric_smearing`.
     focal : FocalMixture or None, optional
         Chromatic focal mixture (:mod:`croak.focal`) in place of ``smearing``:
         the focal average is carried explicitly, each node applying its own
