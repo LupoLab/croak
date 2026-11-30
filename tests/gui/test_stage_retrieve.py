@@ -553,8 +553,13 @@ def test_stage_retrieve_crystal_readout_without_a_trace(stage):
 def test_stage_retrieve_thickness_fit_is_off_for_a_crystal(stage):
     _shg_trace(stage)
     stage.solver_combo.setCurrentText("lbfgs-ad")
-    stage._on_dispersive_changed(True)
+    stage.fit_thickness_check.setChecked(True)
+    assert stage.state.retrieve.fit_thickness
+    stage.crystal_check.setChecked(True)
+    # greyed and unticked, so the session has no ignored fit to warn about
     assert not stage.fit_thickness_check.isEnabled()
+    assert not stage.fit_thickness_check.isChecked()
+    assert not stage.state.retrieve.fit_thickness
 
 
 def test_stage_retrieve_seeds_the_crystal_widgets_from_the_settings(stage):

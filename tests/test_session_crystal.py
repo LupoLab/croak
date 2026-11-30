@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -35,6 +36,7 @@ def _td(interaction="shg"):
         grid=Grid(64, dt=3e-15),
         omega0_pulse=W0,
         Iomega=None,
+        marginal_corrected=False,
     )
 
 
@@ -127,8 +129,111 @@ def test_run_retrieval_does_not_fit_a_crystals_thickness(monkeypatch):
 
     monkeypatch.setattr(session_pipeline, "retrieve_from_tracedata", _fake)
     p = RetrieveParams(solver="lbfgs-ad", dispersive=True, fit_thickness=True)
-    session_pipeline.run_retrieval(p, _td())
+    # the ticked fit is not applied, and the user is told so once
+    with pytest.warns(UserWarning, match="crystal's thickness is not fitted yet"):
+        session_pipeline.run_retrieval(p, _td())
     assert captured["fit_thickness"] is False
+
+
+def test_run_uncertainty_warns_that_a_crystals_thickness_is_not_fitted(monkeypatch):
+    monkeypatch.setattr(
+        session_pipeline, "estimate_fwhm_uncertainty", lambda *a, **k: "u"
+    )
+    rp = RetrieveParams(solver="lbfgs-ad", dispersive=True, fit_thickness=True)
+    td = _td()
+    td.trace = np.ones((4, 3))
+    up = session_pipeline.UncertaintyParams(method="delay")
+    with pytest.warns(UserWarning, match="crystal's thickness is not fitted yet"):
+        session_pipeline.run_uncertainty(up, rp, SimpleNamespace(omega0=W0), td)
+
+
+@pytest.mark.parametrize("dispersive", [False, True])
+def test_a_slabs_thickness_fit_does_not_warn(monkeypatch, dispersive):
+    # without dispersion the fit is off as before, and a slab's is fitted: neither
+    # is the crystal's silent drop, so neither warns (warnings are errors here)
+    captured: dict = {}
+
+    def _fake(td, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(spectrum=np.ones(64))
+
+    monkeypatch.setattr(session_pipeline, "retrieve_from_tracedata", _fake)
+    p = RetrieveParams(solver="lbfgs-ad", dispersive=dispersive, fit_thickness=True)
+    session_pipeline.run_retrieval(p, _td("pg"))
+    assert captured["fit_thickness"] is dispersive
+
+
+# The repro of the review of #37: the envelope is evaluated on p.npoints nodes
+# (6 here), the crystal needs its own count (10 for this trace), and the solver
+# refused the mismatch with "depth_weight must have one entry per quadrature
+# node". The session now refuses the combination up front, with the reason.
+ENVELOPE_CRYSTAL = RetrieveParams(
+    solver="lbfgs-ad",
+    dispersive=True,
+    thickness_um=30.0,
+    npoints=6,
+    envelope=True,
+    envelope_zr_um=100.0,
+    envelope_lw_um=100.0,
+    polarization="parallel",
+)
+
+
+def test_run_retrieval_refuses_the_envelope_with_a_crystal(monkeypatch):
+    monkeypatch.setattr(
+        session_pipeline,
+        "retrieve_from_tracedata",
+        lambda td, **kw: pytest.fail("the envelope must be refused before solving"),
+    )
+    with pytest.raises(ValueError, match="generation envelope.*crystal"):
+        session_pipeline.run_retrieval(ENVELOPE_CRYSTAL, _td())
+
+
+@pytest.mark.parametrize("method", ["parametric", "delay", "thickness"])
+def test_the_bootstraps_refuse_the_envelope_with_a_crystal(monkeypatch, method):
+    # the bootstraps and the thickness bootstrap (whose node count changes per
+    # draw) all build on bootstrap_solver_kwargs
+    monkeypatch.setattr(
+        session_pipeline,
+        "estimate_fwhm_uncertainty",
+        lambda *a, **k: pytest.fail("the envelope must be refused before running"),
+    )
+    td = _td()
+    td.trace = np.ones((4, 3))
+    up = session_pipeline.UncertaintyParams(method=method, noise_source="manual")
+    with pytest.raises(ValueError, match="generation envelope.*crystal"):
+        session_pipeline.run_uncertainty(
+            up, ENVELOPE_CRYSTAL, SimpleNamespace(omega0=W0), td
+        )
+
+
+def test_a_slab_keeps_the_envelope():
+    p = replace(ENVELOPE_CRYSTAL, material="BK7")
+    weights = bootstrap_solver_kwargs(p, _td("pg"))["depth_weight"]
+    assert weights.shape == (p.npoints,)
+
+
+@pytest.mark.parametrize(
+    "method", ["parametric", "delay", "frequency", "thickness", "covariance"]
+)
+def test_every_uncertainty_method_refuses_a_marginal_corrected_trace(
+    monkeypatch, method
+):
+    # The review of #37: retrieve thin from a corrected trace, tick the crystal,
+    # run the uncertainty. Every method used to model the crystal through it.
+    for name in ("estimate_fwhm_uncertainty", "covariance_uncertainty"):
+        monkeypatch.setattr(
+            session_pipeline,
+            name,
+            lambda *a, **k: pytest.fail("the trace must be refused before running"),
+        )
+    td = _td()
+    td.marginal_corrected = True
+    td.trace = np.ones((4, 3))
+    rp = RetrieveParams(solver="lbfgs-ad", dispersive=True, thickness_um=50.0)
+    up = session_pipeline.UncertaintyParams(method=method, noise_source="manual")
+    with pytest.raises(ValueError, match="marginal-corrected.*Check stage"):
+        session_pipeline.run_uncertainty(up, rp, SimpleNamespace(omega0=W0), td)
 
 
 def test_a_retrieval_crossing_in_the_principal_plane_checks_the_tilt(monkeypatch):
@@ -241,6 +346,7 @@ def _tilt_case(n=256, dt=1.5e-15):
         delays=np.linspace(-30e-15, 30e-15, 21),
         trace=np.ones((n, 21)),
         Iomega=None,
+        marginal_corrected=False,
     )
     p = RetrieveParams(
         dispersive=True,

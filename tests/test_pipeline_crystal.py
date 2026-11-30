@@ -11,6 +11,7 @@ from __future__ import annotations
 import functools
 import math
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -23,7 +24,8 @@ from croak.forward import ForwardModel
 from croak.geometry import TwoBeamGeometry
 from croak.grid import Grid
 from croak.maths import wlfreq
-from croak.pipeline import retrieve_from_tracedata
+from croak.medium import IsotropicSlab
+from croak.pipeline import check_marginal_correction, retrieve_from_tracedata
 from croak.pulses import gaussian_pulse
 from croak.retrieve import ALGORITHMS
 from croak.uncertainty import thickness_bootstrap
@@ -199,3 +201,13 @@ def test_a_crystal_refuses_a_marginal_corrected_trace(crystal_tracedata):
             thickness=THICKNESS,
             npoints=_depth_points(td),
         )
+
+
+@pytest.mark.parametrize("material", [None, "BK7", IsotropicSlab("SiO2")])
+def test_a_slab_accepts_a_marginal_corrected_trace(material):
+    # a slab (or no medium) models no phase-matching response to apply twice
+    check_marginal_correction(SimpleNamespace(marginal_corrected=True), material)
+
+
+def test_an_uncorrected_trace_passes_with_a_crystal():
+    check_marginal_correction(SimpleNamespace(marginal_corrected=False), CRYSTAL)

@@ -39,7 +39,7 @@ from ..geometry import TwoBeamGeometry
 from ..grid import Grid
 from ..interactions import get_interaction
 from ..medium import IsotropicSlab, Medium, as_medium
-from ..pipeline import retrieve_from_tracedata
+from ..pipeline import check_marginal_correction, retrieve_from_tracedata
 from ..preprocess import TraceData
 from ..processing import (
     ProcessedResult,
@@ -84,6 +84,12 @@ __all__ = [
     "generation_envelope",
     "covariance_kwargs",
     "run_uncertainty",
+    "crystal_setup",
+    "retrieval_medium",
+    "retrieval_npoints",
+    "fits_thickness",
+    "crystal_tilt_error",
+    "warn_crystal_tilt",
 ]
 
 
@@ -968,6 +974,43 @@ def fits_thickness(p: RetrieveParams, medium: Medium) -> bool:
     return p.fit_thickness and isinstance(medium, IsotropicSlab) and medium.dispersive
 
 
+def _check_medium_settings(p: RetrieveParams, td: TraceData, medium: Medium) -> None:
+    """Refuse settings the medium cannot model, and warn of one it ignores.
+
+    The one check at the entry of :func:`run_retrieval` and :func:`run_uncertainty`
+    (every method), so that the uncertainty stage cannot reach a crystal model
+    the retrieval would refuse: a marginal-corrected trace
+    (:func:`~croak.pipeline.check_marginal_correction`), and a ticked
+    ``fit_thickness`` with a crystal, which is not fitted (:func:`fits_thickness`)
+    and so warns.
+    """
+    check_marginal_correction(td, medium)
+    if p.fit_thickness and medium.dispersive and not fits_thickness(p, medium):
+        warnings.warn(
+            "fit_thickness is set, but a crystal's thickness is not fitted yet "
+            "(issue #26): it is held at thickness_um",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
+def _depth_weight(p: RetrieveParams, medium: Medium):
+    """Return the generation envelope for a slab; refuse it for a crystal.
+
+    :func:`generation_envelope` evaluates the envelope on ``p.npoints`` nodes,
+    the slab's; a crystal sets its own count from its phase mismatch
+    (:func:`retrieval_npoints`), which also changes with each draw of the
+    thickness bootstrap, so the two would not match.
+    """
+    if p.envelope and p.dispersive and not isinstance(medium, IsotropicSlab):
+        raise ValueError(
+            "the generation envelope is built on the slab's depth nodes "
+            "(npoints), but a crystal sets its own node count from its phase "
+            "mismatch; switch the envelope off to model the crystal"
+        )
+    return generation_envelope(p)
+
+
 def crystal_tilt_error(
     p: RetrieveParams, td: TraceData, result: RetrievalResult
 ) -> float | None:
@@ -1243,13 +1286,27 @@ def run_retrieval(
         crystal crossed in its principal plane needs more than the first-order
         tilt model for the retrieved pulse (:func:`crystal_tilt_error`). The GUI
         turns it off and reports the estimate itself.
+
+    Raises
+    ------
+    ValueError
+        If the settings model an SHG crystal for a marginal-corrected trace
+        (:func:`~croak.pipeline.check_marginal_correction`), or with the
+        generation envelope, which is built on a slab's depth nodes.
+
+    Warns
+    -----
+    UserWarning
+        If ``fit_thickness`` is set with a crystal, whose thickness is not fitted
+        yet (:func:`fits_thickness`).
     """
     rng = np.random.default_rng() if rng is None else rng
+    medium = retrieval_medium(p, td)
+    _check_medium_settings(p, td, medium)
     if focal is None:
         focal = focal_mixture_from_params(p, td, scan_path, scan_window)
     td = apply_spectrum_frame(p, td)
     thickness, tau0, smear_scale, smear_delta = extra_param_centres(p, extras_seed)
-    medium = retrieval_medium(p, td)
     result = retrieve_from_tracedata(
         td,
         algorithm=p.solver,
@@ -1263,7 +1320,7 @@ def run_retrieval(
         npoints=retrieval_npoints(p, td, medium, thickness),
         smearing=smearing_kernel(p, td),
         focal=focal,
-        depth_weight=generation_envelope(p),
+        depth_weight=_depth_weight(p, medium),
         reg_amp=p.reg_amp,
         reg_phase=p.reg_phase,
         # A session always carries a weight (the dataclass default), so it cannot
@@ -1357,7 +1414,7 @@ def bootstrap_solver_kwargs(p: RetrieveParams, td: TraceData) -> dict:
         "thickness": thickness,
         "npoints": retrieval_npoints(p, td, medium, thickness),
         "smearing": smearing_kernel(p, td),
-        "depth_weight": generation_envelope(p),
+        "depth_weight": _depth_weight(p, medium),
         "phase_only": not p.full,
         "phase_basis": p.phase_basis,
         "n_nodes": p.n_nodes,
@@ -1432,8 +1489,15 @@ def run_uncertainty(
     applies any dispersion, every replicate is propagated to that beamline point
     via :func:`~croak.session.dispersion.transfer_function` before the FWHM/band is
     taken.
+
+    Every method first makes the checks of :func:`run_retrieval` on ``rp``: it
+    refuses a crystal model of a marginal-corrected trace and the generation
+    envelope with a crystal (``ValueError``), and warns (``UserWarning``) that a
+    crystal's thickness is not fitted when ``fit_thickness`` is set.
     """
     rng = np.random.default_rng() if rng is None else rng
+    medium = retrieval_medium(rp, td)
+    _check_medium_settings(rp, td, medium)
     measured = td.trace
 
     propagation = None
@@ -1477,7 +1541,6 @@ def run_uncertainty(
             else NoiseModel(sigma=up.noise_sigma)
         )
     elif up.method == "thickness":
-        medium = retrieval_medium(rp, td)
         if not medium.dispersive:
             raise ValueError(
                 "the thickness uncertainty needs dispersive propagation: switch on "

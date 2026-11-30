@@ -451,7 +451,8 @@ phase-matched wavelength or external tilt, the polarisation relative to the
 crossing plane and the delayed beam's side) and *Beam geometry* (the beam
 separation and focal length that set the crossing angle), with a read-out of the
 internal angle, the tilt, the path and the depth nodes
-([SHG with a thick crystal](shg_crystal.md)). *Geometrical smearing*
+([SHG with a thick crystal](shg_crystal.md)). With the crystal on, *Fit medium
+thickness* is unticked and greyed out: a crystal's thickness is not fitted yet. *Geometrical smearing*
 models the tilted-pulse-front temporal blur of a non-collinear BOXCARS setup
 from the mask hole diameter and edge-to-edge spacing, with the resulting delay
 width shown — and editable, which back-computes the spacing. Both sections grey

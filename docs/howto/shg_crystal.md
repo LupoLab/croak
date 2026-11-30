@@ -104,10 +104,18 @@ step in the Retrieve stage.
   against a 6 fs pulse.
 - **Fitting the crystal.** Its thickness and angle are inputs, not fitted
   parameters ([issue #26](https://github.com/LupoLab/croak/issues/26)); a
-  session's `fit_thickness` is not applied to a crystal.
-- **The marginal correction.** A trace loaded with `marginal_correct=True` has
-  already had an estimate of the phase-matching response divided out, so a
-  crystal model refuses it.
+  session's `fit_thickness` is not applied to a crystal, and says so with a
+  warning. The GUI unticks the box.
+- **The marginal correction.** A trace loaded with `marginal_correct=True` (the
+  Check stage's *Marginal correct (SHG)* in the GUI) has already had an estimate
+  of the phase-matching response divided out, so a crystal model refuses it
+  ({func}`~croak.pipeline.check_marginal_correction`). A session checks it for
+  the retrieval and for every uncertainty method. The uncertainty functions take
+  the trace as an array and cannot check it: with the API, call
+  {func}`~croak.pipeline.check_marginal_correction` before them.
+- **The generation envelope.** A session's generation envelope
+  (`RetrieveParams.envelope`) is built on the slab's depth nodes, and a crystal
+  sets its own, so a session refuses the two together.
 
 ## How well it works
 

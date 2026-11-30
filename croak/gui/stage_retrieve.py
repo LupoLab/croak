@@ -1540,9 +1540,14 @@ class StageRetrieve(RunControls, Stage):
         has_fit_tau0 = "fit_tau0" in params
         has_fit_smearing = "fit_smearing" in params
         self.extra_box.setEnabled(has_fit_thickness or has_fit_tau0 or has_fit_smearing)
-        # A crystal's thickness is not fitted yet (issue #26).
+        # A crystal's thickness is not fitted yet (issue #26). Untick the box
+        # rather than leave it greyed and ticked: the session would warn that the
+        # ticked fit is not applied.
+        crystal = self._is_shg() and self.state.retrieve.dispersive
+        if crystal:
+            self.fit_thickness_check.setChecked(False)
         self.fit_thickness_check.setEnabled(
-            has_fit_thickness and self.state.retrieve.dispersive and not self._is_shg()
+            has_fit_thickness and self.state.retrieve.dispersive and not crystal
         )
         self.fit_tau0_check.setEnabled(has_fit_tau0)
         self.fit_smearing_check.setEnabled(

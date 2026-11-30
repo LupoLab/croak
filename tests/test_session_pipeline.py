@@ -388,6 +388,7 @@ def tiny_retrieval():
         interaction="pg",
         grid=g,
         omega0_pulse=wlfreq(800e-9),
+        marginal_corrected=False,
     )
     return result, td
 
@@ -687,7 +688,7 @@ def test_run_retrieval_uses_an_explicit_focal_mixture(monkeypatch):
 
     monkeypatch.setattr(session_pipeline, "focal_mixture_from_params", no_rebuild)
     monkeypatch.setattr(session_pipeline, "retrieve_from_tracedata", fake_retrieve)
-    td = SimpleNamespace(Iomega=None, delays=np.zeros(3))
+    td = SimpleNamespace(Iomega=None, delays=np.zeros(3), marginal_corrected=False)
     p = RetrieveParams(solver="copra")
     assert run_retrieval(p, td, focal=sentinel) == "result"
     assert seen["focal"] is sentinel
@@ -701,7 +702,9 @@ def test_run_retrieval_passes_the_spectral_weight_with_a_spectrum(monkeypatch):
         "retrieve_from_tracedata",
         lambda td, **kw: seen.update(kw),
     )
-    td = SimpleNamespace(Iomega=np.ones(4), delays=np.zeros(3))
+    td = SimpleNamespace(
+        Iomega=np.ones(4), delays=np.zeros(3), marginal_corrected=False
+    )
     run_retrieval(RetrieveParams(solver="copra", reg_spectrum=0.3), td)
     assert seen["reg_spectrum"] == 0.3
 
