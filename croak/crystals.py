@@ -277,9 +277,15 @@ def phase_matching_angle(
     Raises
     ------
     ValueError
-        If no angle phase-matches it (the crystal is not negative uniaxial there,
-        or its birefringence is too small to cancel the dispersion).
+        If ``wavelength`` is not finite and positive, or no angle phase-matches it
+        (the crystal is not negative uniaxial there, or its birefringence is too
+        small to cancel the dispersion).
     """
+    if not (math.isfinite(wavelength) and wavelength > 0.0):
+        raise ValueError(
+            f"the wavelength to phase-match must be finite and > 0 m, got "
+            f"{wavelength!r}"
+        )
     omega = np.array([wlfreq(wavelength)], dtype=float)
     target = 2.0 * float(
         _k_fundamental(crystal, omega, math.sin(crossing_half_angle))[0]
@@ -338,25 +344,26 @@ class CrystalSetup:
         The two crossing beams; ``None`` (default) is collinear.
     polarization : {"parallel", "perpendicular"} or None, optional
         The fundamental polarisation relative to the beams' crossing plane.
-        Required with a ``geometry``. ``"perpendicular"`` puts the principal plane
-        (which is perpendicular to the ordinary polarisation) in the crossing
-        plane, where the signal's tilt changes its index to first order
-        (modelled, see ``delayed_beam``); ``"parallel"`` makes them
-        perpendicular, where it does not.
+        Required with a ``geometry``, refused without one. ``"perpendicular"``
+        puts the principal plane (which is perpendicular to the ordinary
+        polarisation) in the crossing plane, where the signal's tilt changes its
+        index to first order (modelled, see ``delayed_beam``); ``"parallel"``
+        makes them perpendicular, where it does not.
     delayed_beam : {"toward_axis", "away_from_axis"} or None, optional
         Which side of the bisector the delayed beam crosses on, relative to the
         optic axis, in the principal plane: ``"toward_axis"`` if it makes the
         smaller angle with the optic axis. Required with
-        ``polarization="perpendicular"`` and otherwise ignored; it sets the sign
-        of the arms' opposite delay drift (:meth:`arm_shift`).
+        ``polarization="perpendicular"``, ignored with ``"parallel"`` and refused
+        without a ``geometry``; it sets the sign of the arms' opposite delay drift
+        (:meth:`arm_shift`).
 
     Raises
     ------
     ValueError
         If not exactly one of ``tilt`` and ``phase_match_wavelength`` is given,
         the tilt or the cut angle is out of range, ``phase_match_wavelength`` is
-        not a finite positive wavelength, or ``polarization`` or ``delayed_beam``
-        is missing or invalid.
+        not a finite positive wavelength, ``polarization`` or ``delayed_beam`` is
+        missing or invalid, or either is given without a ``geometry``.
 
     Notes
     -----
@@ -397,6 +404,15 @@ class CrystalSetup:
             raise ValueError(
                 f"cut_angle must lie in [0, pi/2] rad, got {self.cut_angle!r}"
             )
+        if self.geometry is None and (
+            self.polarization is not None or self.delayed_beam is not None
+        ):
+            raise ValueError(
+                "polarization and delayed_beam describe two crossing beams: give "
+                "them with a geometry, or leave them None for a collinear crystal "
+                f"(got polarization={self.polarization!r}, "
+                f"delayed_beam={self.delayed_beam!r})"
+            )
         if self.geometry is not None and self.polarization not in (
             "parallel",
             "perpendicular",
@@ -406,15 +422,14 @@ class CrystalSetup:
                 "'perpendicular' (the fundamental polarisation relative to the "
                 f"crossing plane), got {self.polarization!r}"
             )
-        if self.in_principal_plane and self.delayed_beam not in (
-            "toward_axis",
-            "away_from_axis",
-        ):
+        if (
+            self.in_principal_plane or self.delayed_beam is not None
+        ) and self.delayed_beam not in ("toward_axis", "away_from_axis"):
             raise ValueError(
-                "with the beams crossing in the principal plane "
-                "(polarization='perpendicular') give delayed_beam='toward_axis' or "
-                "'away_from_axis' (the delayed beam's side of the bisector relative "
-                f"to the optic axis), got {self.delayed_beam!r}"
+                "delayed_beam must be 'toward_axis' or 'away_from_axis' (the "
+                "delayed beam's side of the bisector relative to the optic axis; "
+                "required with the beams crossing in the principal plane, "
+                f"polarization='perpendicular'), got {self.delayed_beam!r}"
             )
 
     @property
@@ -433,8 +448,22 @@ class CrystalSetup:
         Parameters
         ----------
         omega0 : float
-            Pulse carrier (rad/s); refracts an explicit ``tilt``, unused when the
-            crystal is tuned to ``phase_match_wavelength``.
+            Pulse carrier (rad/s), ``> 0``; refracts an explicit ``tilt``, unused
+            when the crystal is tuned to ``phase_match_wavelength``.
+
+        Returns
+        -------
+        float
+            :math:`\theta = \theta_c + \gamma_\mathrm{int}` (rad), in
+            ``[0, pi/2]``.
+
+        Raises
+        ------
+        ValueError
+            If ``omega0`` is not positive, the tuned wavelength cannot be
+            phase-matched (:func:`phase_matching_angle`), tuning needs an internal
+            tilt beyond total internal reflection, or the tilt puts the beams
+            outside 0-90 degrees to the optic axis.
         """
         if not omega0 > 0.0:
             raise ValueError(
@@ -494,7 +523,26 @@ class CrystalSetup:
         (derived in ``docs/explanation/forward_model.md``; it agrees with an exact
         boundary-value solve to the mismatch's second order,
         ``tests/test_crystals.py``). Without a tilt it is ``thickness``.
+
+        Parameters
+        ----------
+        thickness : float
+            Plate thickness along the face normal (m), ``>= 0``.
+        omega0 : float
+            Pulse carrier (rad/s).
+
+        Returns
+        -------
+        float
+            The effective path :math:`P` (m).
+
+        Raises
+        ------
+        ValueError
+            If ``thickness`` is negative or not finite, or as
+            :meth:`internal_angle`.
         """
+        _check_thickness(thickness)
         return self._path(thickness, self._carrier(omega0))
 
     # -- the croak.medium.Medium interface ------------------------------------------
@@ -532,8 +580,10 @@ class CrystalSetup:
         Raises
         ------
         ValueError
-            As :meth:`internal_angle`.
+            If ``thickness`` is negative or not finite, or as
+            :meth:`internal_angle`.
         """
+        _check_thickness(thickness)
         omega = np.asarray(omega, dtype=float)
         carrier = self._carrier(omega0)
         theta = carrier.theta
@@ -747,6 +797,21 @@ class CrystalSetup:
         the trace's time zero (:doc:`/explanation/forward_model`). The sign of
         :math:`\kappa` is ``+`` with the delayed beam toward the optic axis. ``0``
         out of the principal plane, where the term is second order.
+
+        Parameters
+        ----------
+        omega0 : float
+            Pulse carrier (rad/s).
+
+        Returns
+        -------
+        float
+            :math:`\kappa` (s/m).
+
+        Raises
+        ------
+        ValueError
+            As :meth:`internal_angle`, in the principal plane.
         """
         if not self.in_principal_plane:
             return 0.0

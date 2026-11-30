@@ -509,6 +509,47 @@ def test_check_refuses_an_interaction_other_than_shg(interaction):
         _tuned().check(get_interaction(interaction), 0.0, 1, GRID.omega, W0)
 
 
+@pytest.mark.parametrize("thickness", [-100e-6, math.nan, math.inf])
+def test_propagation_and_path_reject_an_invalid_thickness(thickness):
+    setup = _tuned()
+    with pytest.raises(ValueError, match="finite and >= 0"):
+        setup.propagation(GRID.omega, W0, thickness)
+    with pytest.raises(ValueError, match="finite and >= 0"):
+        setup.path_length(thickness, W0)
+
+
+@pytest.mark.parametrize("wavelength", [0.0, -800e-9, math.nan, math.inf])
+def test_phase_matching_angle_rejects_an_invalid_wavelength(wavelength):
+    # refused before any division, so no RuntimeWarning (warnings are errors here)
+    with pytest.raises(ValueError, match="finite and > 0 m"):
+        crystals.phase_matching_angle(BBO, wavelength)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(polarization="perpendicular"),
+        dict(polarization="parallel"),
+        dict(delayed_beam="toward_axis"),
+        dict(polarization="perpendicular", delayed_beam="away_from_axis"),
+    ],
+)
+def test_setup_refuses_beam_settings_without_a_geometry(kwargs):
+    with pytest.raises(ValueError, match="give them with a geometry"):
+        _tuned(**kwargs)
+
+
+def test_setup_validates_the_delayed_beam_whenever_given():
+    # out of the principal plane the side is ignored, but a bad value is still caught
+    geometry = TwoBeamGeometry(5e-3, 0.1)
+    with pytest.raises(ValueError, match="delayed_beam must be"):
+        _tuned(geometry=geometry, polarization="parallel", delayed_beam="bogus")
+    ignored = _tuned(
+        geometry=geometry, polarization="parallel", delayed_beam="toward_axis"
+    )
+    assert ignored.arm_shift(W0) == 0.0
+
+
 def test_fundamentals_outside_the_range_are_not_transmitted():
     # a range ending at 1 um: the red third of the fundamentals is absorbed
     cut = UniaxialCrystal("BBO-like", BBO.n_o, BBO.n_e, (0.3e-6, 1.0e-6))
