@@ -298,7 +298,9 @@ straight to Retrieve. See
 
 Build a test trace (pulse shape, interaction, delays, optional dispersive slab,
 for SHG optionally the nonlinear crystal the Retrieve stage describes, and noise) using {func}`~croak.forward.maketrace`, previewed live. Useful for
-trying the workflow without data. The **duration** is the intensity (power) FWHM
+trying the workflow without data. Through the crystal, the live preview runs on
+a grid four times coarser in time, which still holds the pulse's spectrum and
+costs a small fraction as much; Continue generates the trace on the full grid. The **duration** is the intensity (power) FWHM
 of the temporal envelope — both Gaussian and sech² honour this convention
 ({func}`~croak.pulses.gaussian_pulse`, {func}`~croak.pulses.sech_pulse`). The
 delay and wavelength samplings each expose an interlocked **count** and
@@ -452,7 +454,9 @@ crossing plane and the delayed beam's side) and *Beam geometry* (the beam
 separation and focal length that set the crossing angle, and the beams' diameter
 and the switch for the two beams' delay smearing), with read-outs of the
 internal angle, the tilt, the path, the depth nodes and the smearing width
-([SHG with a thick crystal](shg_crystal.md)). *Geometrical smearing*
+([SHG with a thick crystal](shg_crystal.md)). With the crystal on, *Fit medium
+thickness* is unticked and greyed out: a crystal's thickness is not fitted yet.
+*Geometrical smearing*
 models the tilted-pulse-front temporal blur of a non-collinear BOXCARS setup
 from the mask hole diameter and edge-to-edge spacing, with the resulting delay
 width shown — and editable, which back-computes the spacing. Both sections grey

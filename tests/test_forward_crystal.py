@@ -5,7 +5,9 @@ grid bin ``k`` is ``sum_j E(j) E_tau(k - j) * amp(k) * H_jk`` with the depth int
 ``H_jk = exp(i beta_sig(k) P) * int_0^P exp(i a_jk z) dz`` done analytically
 (``a_jk = beta_in(j) + beta_in(k - j) - beta_sig(k)``, ``P`` the path). The models
 evaluate the same sum by FFTs and Gauss-Legendre quadrature, so they must agree to the
-quadrature's accuracy (:func:`croak.crystals.depth_points`).
+quadrature's accuracy (:meth:`croak.crystals.CrystalSetup.depth_points`). A crystal
+absorbs outside its transparency range: pairs with a fundamental there contribute
+nothing, and signal bins there are not generated.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from croak.forward_jax import (
 )
 from croak.geometry import TwoBeamGeometry
 from croak.grid import Grid
+from croak.maths import wlfreq
 
 GRID = Grid(64, dt=3.0e-15)  # about 560-1440 nm around 800 nm
 GEOMETRY = TwoBeamGeometry(beam_separation=5e-3, focal_length=0.1)  # 1.43 degrees
@@ -45,7 +48,7 @@ def _setup(**kw) -> CrystalSetup:
 
 
 def _model(setup, thickness, delays, **kw):
-    npoints = kw.pop("npoints", crystals.depth_points(setup, GRID.omega, W0, thickness))
+    npoints = kw.pop("npoints", setup.depth_points(GRID.omega, W0, thickness))
     return ForwardModel(
         GRID.omega,
         delays,
@@ -68,13 +71,15 @@ def _depth_integral(a, path):
 def _reference(setup, thickness):
     """The pair sum's constants, written out from the crystal's index functions.
 
-    Independent of ``croak.crystals.propagation``, ``_group_delay`` and
+    Independent of ``CrystalSetup.propagation``, ``_group_delay`` and
     ``arm_shift``: the fundamental's wavevector along the bisector, the signal's
-    extraordinary index, the frame's group delay, the prefactor and the drift rate
-    are each spelled out here, with finite differences in place of the library's
-    derivatives. Only the internal angle and the effective path come from the
-    library (each tested on its own in ``test_crystals.py``). Returns, in DFT-bin
-    order, ``(w, b_in, b_sig, amp, kappa, path, theta, beta1)``.
+    extraordinary index, the frame's group delay, the prefactor, the drift rate and
+    the transparency are each spelled out here, with finite differences in place of
+    the library's derivatives. Only the internal angle and the effective path come
+    from the library (each tested on its own in ``test_crystals.py``). Returns, in
+    DFT-bin order, ``(w, b_in, t_in, b_sig, amp, kappa, path, theta, beta1)``, with
+    ``t_in`` the fundamentals' transmission (0 where absorbed) and ``amp`` zero at
+    absorbed signal bins.
     """
     crystal = setup.crystal
     theta = setup.internal_angle(W0)
@@ -86,6 +91,12 @@ def _reference(setup, thickness):
     def k_fund(om):
         # ordinary wave whose transverse wavevector is om sin(alpha) / c
         return om / C * np.sqrt(crystal.n_o(lam(om)) ** 2 - sin_a**2)
+
+    lo, hi = crystal.transparency or (0.0, math.inf)
+
+    def inside(om):
+        # the crystal absorbs outside its range; the grid here has no om <= 0
+        return ((lam(om) >= lo) & (lam(om) <= hi)).astype(float)
 
     def n_sig(om, angle):
         no, ne = crystal.n_o(lam(om)), crystal.n_e(lam(om))
@@ -109,18 +120,19 @@ def _reference(setup, thickness):
     ws = w + 2 * W0
     b_in = k_fund(w + W0) - beta1 * w
     b_sig = ws / C * n_sig(ws, theta) - beta1 * w
-    amp = (ws / n_sig(ws, theta)) / (2 * W0 / n_sig(ws0, theta)[0])
+    amp = (ws / n_sig(ws, theta)) / (2 * W0 / n_sig(ws0, theta)[0]) * inside(ws)
     path = setup.path_length(thickness, W0)
-    return w, b_in, b_sig, amp, kappa, path, theta, beta1
+    return w, b_in, inside(w + W0), b_sig, amp, kappa, path, theta, beta1
 
 
 def _pair_sum(setup, thickness, ew, tau, beta_sig_pair=None, drift=True):
     """Exact double sum over pairs, centred order; ``beta_sig_pair(j, m, k)`` may
     replace the signal's propagation constant per pair. ``drift`` references the
     first-order drift to mid-depth (off for a model without the drift)."""
-    w, b_in, b_sig, amp, kappa, path, _, _ = _reference(setup, thickness)
+    w, b_in, t_in, b_sig, amp, kappa, path, _, _ = _reference(setup, thickness)
     n = GRID.n
-    e = scipy.fft.ifftshift(ew)
+    # an absorbed fundamental takes part in no pair, in either arm
+    e = scipy.fft.ifftshift(ew) * t_in
     e_tau = e * np.exp(1j * w * tau)
     j = np.arange(n)
     psi = np.zeros(n, dtype=complex)
@@ -164,7 +176,7 @@ def test_signal_matches_the_exact_pair_sum(thickness, tau, plane):
 
 def test_too_few_depth_points_are_refused():
     setup = _setup()
-    needed = crystals.depth_points(setup, GRID.omega, W0, 100e-6)
+    needed = setup.depth_points(GRID.omega, W0, 100e-6)
     with pytest.raises(ValueError, match=f"npoints >= {needed}"):
         _model(setup, 100e-6, np.array([0.0]), npoints=needed - 1)
 
@@ -178,7 +190,7 @@ def test_frequency_marginal_is_the_sum_of_pair_sinc_squares():
     ew = _pulse(GRID)
     model = _model(setup, thickness, GRID.t)
     marginal = model.trace(ew, normalize=False).sum(axis=1)
-    prop = crystals.propagation(setup, GRID.omega, W0, thickness)
+    prop = setup.propagation(GRID.omega, W0, thickness)
     path = prop.path_length
     e = scipy.fft.ifftshift(ew)
     b_in = scipy.fft.ifftshift(prop.beta_in)
@@ -204,7 +216,7 @@ def test_zero_thickness_is_the_ideal_trace_times_the_prefactor():
     delays = np.linspace(-30e-15, 30e-15, 11)
     crystal = _model(setup, 0.0, delays).trace(ew, normalize=False)
     ideal = ForwardModel(GRID.omega, delays, "shg").trace(ew, normalize=False)
-    amp = crystals.propagation(setup, GRID.omega, W0, 0.0).sig_amp
+    amp = setup.propagation(GRID.omega, W0, 0.0).sig_amp
     np.testing.assert_allclose(crystal, ideal * amp[:, None] ** 2, rtol=1e-12)
 
 
@@ -284,7 +296,7 @@ def test_arm_drift_captures_the_signal_tilt(side):
     setup = _setup(**PRINCIPAL, delayed_beam=side)
     amp = np.abs(_pulse(GRID, gdd=0.0))
     with_drift = _worst(setup, 100e-6, amp, None)
-    b_sig = _reference(setup, 100e-6)[2]
+    b_sig = _reference(setup, 100e-6)[3]
     without = _worst(setup, 100e-6, amp, lambda j, m, k: b_sig[k], drift=False)
     assert with_drift < 1e-3
     assert without > 0.01
@@ -383,7 +395,7 @@ def test_jax_trace_matches_numpy(plane):
     thickness = 50e-6
     ew = _pulse(GRID)
     delays = np.linspace(-20e-15, 20e-15, 7)
-    npoints = crystals.depth_points(setup, GRID.omega, W0, thickness)
+    npoints = setup.depth_points(GRID.omega, W0, thickness)
     expected = _model(setup, thickness, delays).trace(ew, normalize=False)
     kw = dict(material=setup, thickness=thickness, npoints=npoints, omega0=W0)
     jax_trace = np.asarray(make_trace_fn(GRID.omega, delays, "shg", **kw)(ew))
@@ -399,7 +411,7 @@ def test_jax_trace_matches_numpy(plane):
 )
 def test_jax_crystal_refuses_slab_only_options(option):
     setup = _setup()
-    npoints = crystals.depth_points(setup, GRID.omega, W0, 50e-6)
+    npoints = setup.depth_points(GRID.omega, W0, 50e-6)
     with pytest.raises(ValueError, match="does not support"):
         make_param_trace_fn(
             GRID.omega,
@@ -498,7 +510,7 @@ def test_jax_hand_adjoint_matches_numpy(plane):
     rng = np.random.default_rng(5)
     setup = _setup(**GEOMETRIES[plane])
     thickness = 50e-6
-    npoints = crystals.depth_points(setup, GRID.omega, W0, thickness)
+    npoints = setup.depth_points(GRID.omega, W0, thickness)
     ew = _pulse(GRID)
     psi_bar = rng.standard_normal(GRID.n) + 1j * rng.standard_normal(GRID.n)
     tau = 6e-15
@@ -520,3 +532,66 @@ def test_jax_hand_adjoint_matches_numpy(plane):
     np.testing.assert_allclose(
         got, expected, rtol=1e-10, atol=1e-12 * np.abs(expected).max()
     )
+
+
+# -- absorption outside the transparency range ------------------------------------
+# A range that cuts the band on the red side: the fundamentals beyond 1 um (about a
+# third of this grid) are absorbed, as are the signal bins beyond it.
+CUT = crystals.UniaxialCrystal("BBO-like", BBO.n_o, BBO.n_e, (0.3e-6, 1.0e-6))
+
+
+def _cut_setup(**kw) -> CrystalSetup:
+    return CrystalSetup(CUT, math.radians(29.2), phase_match_wavelength=800e-9, **kw)
+
+
+def _short_pulse():
+    """A 5 fs pulse whose spectrum reaches well beyond 1 um."""
+    ew = _pulse(GRID, fwhm=5e-15, gdd=0.0)
+    beyond = wlfreq(GRID.omega + W0) > CUT.transparency[1]
+    assert np.max(np.abs(ew[beyond])) > 0.5
+    return ew
+
+
+def test_absorbed_fundamentals_do_not_depend_on_the_node_count():
+    # Regression (review of #31): an absorbed fundamental kept its amplitude with a
+    # zeroed propagation constant, so every pair it entered had a mismatch of about
+    # k_z (1300 rad per 100 um) that depth_points does not resolve, and the trace
+    # moved by 6.5 % of its peak between the 18 nodes asked for and 72.
+    setup = _cut_setup()
+    ew = _short_pulse()
+    delays = np.linspace(-20e-15, 20e-15, 9)
+    needed = setup.depth_points(GRID.omega, W0, 100e-6)
+    assert needed < 72
+    few = _model(setup, 100e-6, delays).trace(ew, normalize=False)
+    many = _model(setup, 100e-6, delays, npoints=72).trace(ew, normalize=False)
+    # The rule bounds each pair's depth integral by 1e-6 of the path; summed over
+    # the pairs and squared into intensity that is well under 1e-5 of the peak.
+    np.testing.assert_allclose(few, many, rtol=0, atol=1e-5 * many.max())
+
+
+@pytest.mark.parametrize("plane", GEOMETRIES)
+def test_absorbed_fundamentals_match_the_exact_pair_sum(plane):
+    setup = _cut_setup(**GEOMETRIES[plane])
+    ew = _short_pulse()
+    psi = _model(setup, 100e-6, np.array([8e-15])).signal_single(ew, 8e-15)
+    exact = _pair_sum(setup, 100e-6, ew, 8e-15)
+    # as test_signal_matches_the_exact_pair_sum
+    np.testing.assert_allclose(psi, exact, atol=1e-5 * np.max(np.abs(exact)))
+
+
+def test_tilt_field_error_skips_absorbed_fundamentals():
+    # The library's residual estimate drops the absorbed fundamentals' pairs, as the
+    # model and this module's reference do.
+    setup = _cut_setup(**PRINCIPAL, delayed_beam="toward_axis")
+    amp = np.abs(_short_pulse())
+    expected = _worst(setup, 100e-6, amp, None)
+    error = crystals.tilt_field_error(setup, GRID.omega, W0, 100e-6, amp, DELAYS)
+    # as test_tilt_field_error_is_the_pair_sum_difference
+    assert error == pytest.approx(expected, rel=1e-6)
+
+
+def test_tilt_field_error_needs_light_the_crystal_transmits():
+    setup = _cut_setup(**PRINCIPAL, delayed_beam="toward_axis")
+    amp = np.where(wlfreq(GRID.omega + W0) > 1.05e-6, 1.0, 0.0)
+    with pytest.raises(ValueError, match="generates no signal from this spectrum"):
+        crystals.tilt_field_error(setup, GRID.omega, W0, 100e-6, amp, DELAYS)

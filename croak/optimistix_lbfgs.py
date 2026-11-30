@@ -22,9 +22,9 @@ import optimistix as optx
 from . import metrics_jax as mj
 from ._jax_pulse import build_parameterisation
 from ._optimistix import run_optx
-from .crystals import CrystalSetup
 from .focal import FocalMixture
 from .forward_jax import make_trace_fn
+from .medium import MediumLike
 from .result import RetrievalResult
 from .smearing import SmearingKernel
 from .solver import (
@@ -108,7 +108,7 @@ class OptxLBFGS(Retriever):
         self,
         *,
         maxiters: int = 300,
-        material: str | CrystalSetup | None = None,
+        material: MediumLike = None,
         thickness: float = 0.0,
         npoints: int = 20,
         omega0: float = 0.0,

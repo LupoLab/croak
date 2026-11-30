@@ -138,6 +138,21 @@ def test_sheet_find_shows_only_matching_rows(qtbot):
     assert filtering.folded and not filtering.body.isVisible()
 
 
+def test_sheet_find_keeps_a_section_that_does_not_apply_hidden(qtbot):
+    form = _form(qtbot, find=True)
+    form.show()
+    grid, points, _ = _grid(form)
+    assert grid.applicable
+    grid.set_applicable(False)
+    assert not grid.applicable and not grid.isVisible()
+    form.find.setText("samples")  # matches a row of the hidden section
+    assert not grid.isVisible()
+    form.find.setText("")
+    assert not grid.isVisible()
+    grid.set_applicable(True)
+    assert grid.isVisible() and points.isVisible()
+
+
 def test_sheet_form_without_find_has_no_box(qtbot):
     form = Form()
     qtbot.addWidget(form)

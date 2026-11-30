@@ -31,7 +31,6 @@ from ..crystals import (
     DelayedBeam,
     Polarization,
     builtin_crystal,
-    depth_points,
     tilt_field_error,
 )
 from ..focal import FocalMixture, focal_mixture
@@ -39,7 +38,8 @@ from ..forward import quadrature_nodes_weights
 from ..geometry import TwoBeamGeometry
 from ..grid import Grid
 from ..interactions import get_interaction
-from ..pipeline import retrieve_from_tracedata
+from ..medium import IsotropicSlab, Medium, as_medium
+from ..pipeline import check_marginal_correction, retrieve_from_tracedata
 from ..preprocess import TraceData
 from ..processing import (
     ProcessedResult,
@@ -89,6 +89,12 @@ __all__ = [
     "generation_envelope",
     "covariance_kwargs",
     "run_uncertainty",
+    "crystal_setup",
+    "retrieval_medium",
+    "retrieval_npoints",
+    "fits_thickness",
+    "crystal_tilt_error",
+    "warn_crystal_tilt",
 ]
 
 
@@ -930,43 +936,121 @@ def crystal_setup(p: RetrieveParams) -> CrystalSetup:
     )
 
 
-def retrieval_medium(p: RetrieveParams, td: TraceData) -> str | CrystalSetup | None:
-    """Return what the forward model propagates through: ``None``, a slab or a crystal.
+def retrieval_medium(p: RetrieveParams, td: TraceData) -> Medium:
+    """Return the medium the forward model propagates through.
 
-    ``None`` without ``dispersive``; for an SHG trace ``td`` the crystal of
-    :func:`crystal_setup`; for PG and SD the material slab named by ``p.material``.
+    Parameters
+    ----------
+    p : RetrieveParams
+        Retrieval settings: ``dispersive``, ``material`` and the crystal's.
+    td : TraceData
+        The trace, whose interaction chooses between a slab and a crystal.
+
+    Returns
+    -------
+    Medium
+        Without ``dispersive``, the dispersionless ``IsotropicSlab(None)``; for an
+        SHG trace the crystal of :func:`crystal_setup`; for PG and SD the slab
+        named by ``p.material`` (:class:`~croak.medium.IsotropicSlab`).
     """
     if not p.dispersive:
-        return None
+        return as_medium(None)
     if get_interaction(td.interaction).name == "shg":
         return crystal_setup(p)
-    return p.material
+    return as_medium(p.material)
 
 
 def retrieval_npoints(
-    p: RetrieveParams,
-    td: TraceData,
-    medium: str | CrystalSetup | None,
-    thickness: float,
+    p: RetrieveParams, td: TraceData, medium: Medium, thickness: float
 ) -> int:
     """Return the depth nodes: ``p.npoints`` for a slab, what a crystal needs.
 
     A crystal's phase mismatch sets how finely its depth must be sampled, and
-    :func:`~croak.crystals.depth_points` gives the count that resolves it; the
-    slab's ``npoints`` (tied to its depth step in the GUI) does not apply.
+    its :meth:`~croak.medium.Medium.depth_points` gives the count that resolves
+    it; the slab's ``npoints`` (tied to its depth step in the GUI) does not
+    apply. A slab needs no count of its own, and a zero thickness needs no depth
+    integral, so both keep ``p.npoints``.
+
+    Parameters
+    ----------
+    p : RetrieveParams
+        Retrieval settings, for ``npoints``.
+    td : TraceData
+        The trace, for its frequency grid and carrier.
+    medium : Medium
+        The retrieval's medium (:func:`retrieval_medium`).
+    thickness : float
+        Medium thickness (m).
+
+    Returns
+    -------
+    int
+        The number of depth quadrature nodes.
     """
-    if isinstance(medium, CrystalSetup) and thickness > 0:
-        return depth_points(medium, td.grid.omega, td.omega0_pulse, thickness)
+    if thickness > 0:
+        needed = medium.depth_points(td.grid.omega, td.omega0_pulse, thickness)
+        if needed is not None:
+            return needed
     return p.npoints
 
 
-def fits_thickness(p: RetrieveParams, medium: str | CrystalSetup | None) -> bool:
+def fits_thickness(p: RetrieveParams, medium: Medium) -> bool:
     """Return whether the thickness is fitted: a slab's, not yet a crystal's (#26).
 
     Like ``fit_thickness`` without ``dispersive``, a ticked fit with a crystal is
-    not applied; the GUI greys the control out for SHG data.
+    not applied: the thickness fit is built on a dispersive isotropic slab's
+    single propagation constant.
+
+    Parameters
+    ----------
+    p : RetrieveParams
+        Retrieval settings, for ``fit_thickness``.
+    medium : Medium
+        The retrieval's medium (:func:`retrieval_medium`).
+
+    Returns
+    -------
+    bool
+        Whether ``fit_thickness`` is ticked and the medium is a dispersive slab.
     """
-    return p.fit_thickness and isinstance(medium, str)
+    return p.fit_thickness and isinstance(medium, IsotropicSlab) and medium.dispersive
+
+
+def _check_medium_settings(p: RetrieveParams, td: TraceData, medium: Medium) -> None:
+    """Refuse settings the medium cannot model, and warn of one it ignores.
+
+    The one check at the entry of :func:`run_retrieval` and :func:`run_uncertainty`
+    (every method), so that the uncertainty stage cannot reach a crystal model
+    the retrieval would refuse: a marginal-corrected trace
+    (:func:`~croak.pipeline.check_marginal_correction`), and a ticked
+    ``fit_thickness`` with a crystal, which is not fitted (:func:`fits_thickness`)
+    and so warns.
+    """
+    check_marginal_correction(td, medium)
+    if p.fit_thickness and medium.dispersive and not fits_thickness(p, medium):
+        warnings.warn(
+            "fit_thickness is set, but a crystal's thickness is not fitted yet "
+            "(issue #26): it is held at thickness_um",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
+def _depth_weight(p: RetrieveParams, medium: Medium):
+    """Return the generation envelope for a slab; refuse it for a crystal.
+
+    :func:`generation_envelope` evaluates the envelope on ``p.npoints`` nodes,
+    the slab's; a crystal sets its own count from its phase mismatch
+    (:func:`retrieval_npoints`), which also changes with each draw of the
+    thickness bootstrap, so the two would not match.
+    """
+    if p.envelope and p.dispersive and not isinstance(medium, IsotropicSlab):
+        raise ValueError(
+            "the generation envelope is built on the slab's depth nodes "
+            "(npoints), but a crystal sets its own node count from its phase "
+            "mismatch; switch the envelope off to model the crystal"
+        )
+    return generation_envelope(p)
 
 
 def fits_smearing(p: RetrieveParams, kernel: SmearingKernel | None) -> bool:
@@ -1252,13 +1336,27 @@ def run_retrieval(
         crystal crossed in its principal plane needs more than the first-order
         tilt model for the retrieved pulse (:func:`crystal_tilt_error`). The GUI
         turns it off and reports the estimate itself.
+
+    Raises
+    ------
+    ValueError
+        If the settings model an SHG crystal for a marginal-corrected trace
+        (:func:`~croak.pipeline.check_marginal_correction`), or with the
+        generation envelope, which is built on a slab's depth nodes.
+
+    Warns
+    -----
+    UserWarning
+        If ``fit_thickness`` is set with a crystal, whose thickness is not fitted
+        yet (:func:`fits_thickness`).
     """
     rng = np.random.default_rng() if rng is None else rng
+    medium = retrieval_medium(p, td)
+    _check_medium_settings(p, td, medium)
     if focal is None:
         focal = focal_mixture_from_params(p, td, scan_path, scan_window)
     td = apply_spectrum_frame(p, td)
     thickness, tau0, smear_scale, smear_delta = extra_param_centres(p, extras_seed)
-    medium = retrieval_medium(p, td)
     kernel = smearing_kernel(p, td)
     result = retrieve_from_tracedata(
         td,
@@ -1273,7 +1371,7 @@ def run_retrieval(
         npoints=retrieval_npoints(p, td, medium, thickness),
         smearing=kernel,
         focal=focal,
-        depth_weight=generation_envelope(p),
+        depth_weight=_depth_weight(p, medium),
         reg_amp=p.reg_amp,
         reg_phase=p.reg_phase,
         # A session always carries a weight (the dataclass default), so it cannot
@@ -1368,7 +1466,7 @@ def bootstrap_solver_kwargs(p: RetrieveParams, td: TraceData) -> dict:
         "thickness": thickness,
         "npoints": retrieval_npoints(p, td, medium, thickness),
         "smearing": kernel,
-        "depth_weight": generation_envelope(p),
+        "depth_weight": _depth_weight(p, medium),
         "phase_only": not p.full,
         "phase_basis": p.phase_basis,
         "n_nodes": p.n_nodes,
@@ -1403,7 +1501,7 @@ def covariance_kwargs(p: RetrieveParams, td: TraceData | None = None) -> dict:
     thickness = p.thickness_um * 1e-6 if p.dispersive else 0.0
     kernel = smearing_kernel(p, td) if td is not None else None
     if td is None:
-        medium: str | CrystalSetup | None = p.material if p.dispersive else None
+        medium = as_medium(p.material if p.dispersive else None)
         npoints = p.npoints
     else:
         medium = retrieval_medium(p, td)
@@ -1442,8 +1540,15 @@ def run_uncertainty(
     applies any dispersion, every replicate is propagated to that beamline point
     via :func:`~croak.session.dispersion.transfer_function` before the FWHM/band is
     taken.
+
+    Every method first makes the checks of :func:`run_retrieval` on ``rp``: it
+    refuses a crystal model of a marginal-corrected trace and the generation
+    envelope with a crystal (``ValueError``), and warns (``UserWarning``) that a
+    crystal's thickness is not fitted when ``fit_thickness`` is set.
     """
     rng = np.random.default_rng() if rng is None else rng
+    medium = retrieval_medium(rp, td)
+    _check_medium_settings(rp, td, medium)
     measured = td.trace
 
     propagation = None
@@ -1487,8 +1592,7 @@ def run_uncertainty(
             else NoiseModel(sigma=up.noise_sigma)
         )
     elif up.method == "thickness":
-        medium = retrieval_medium(rp, td)
-        if medium is None:
+        if not medium.dispersive:
             raise ValueError(
                 "the thickness uncertainty needs dispersive propagation: switch on "
                 "the slab, or for SHG the crystal, whose thickness is uncertain"

@@ -107,7 +107,7 @@ def test_smeared_trace_is_the_average_over_the_focus(medium):
         kw = dict(
             material=setup,
             thickness=THICKNESS,
-            npoints=crystals.depth_points(setup, GRID.omega, W0, THICKNESS),
+            npoints=setup.depth_points(GRID.omega, W0, THICKNESS),
             omega0=W0,
         )
     else:
@@ -129,7 +129,7 @@ def test_smeared_trace_is_the_average_over_the_focus(medium):
 def test_numpy_and_jax_agree_with_a_crystal_and_smearing():
     ew = gaussian_pulse(GRID, 6e-15, phases=(10e-30,))
     setup = _crystal()
-    npoints = crystals.depth_points(setup, GRID.omega, W0, THICKNESS)
+    npoints = setup.depth_points(GRID.omega, W0, THICKNESS)
     kernel = shg_two_beam_kernel(GEOMETRY, 800e-9)
     kw = dict(material=setup, npoints=npoints, omega0=W0, smearing=kernel)
     numpy_trace = ForwardModel(

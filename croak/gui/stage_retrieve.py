@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from .. import crystals, materials, plotting, smearing
 from ..constants import C
+from ..geometry import TwoBeamGeometry
 from ..plotting.screen import convergence_view
 from ..processing import (
     ProcessedResult,
@@ -220,7 +221,7 @@ class StageRetrieve(RunControls, Stage):
                 (
                     "Thickness (µm)",
                     "Crystal thickness along its face normal. The depth nodes are "
-                    "the number the phase mismatch needs (croak.crystals."
+                    "the number the phase mismatch needs (CrystalSetup."
                     "depth_points; read-out below).",
                 ),
                 (
@@ -1216,19 +1217,13 @@ class StageRetrieve(RunControls, Stage):
     def _update_medium_groups(self) -> None:
         """Show the crystal and beam geometry for SHG, the material slab otherwise."""
         shg = self._is_shg()
-        self.disp_box.setVisible(not shg)
-        self.smear_box.setVisible(not shg)  # SHG's smearing is in Beam geometry
-        self.focal_box.setVisible(not shg)  # the focal mixture is PG/SD's
-        if shg and self.state.retrieve.focal:
-            # left on from PG/SD data, it would fail the run and its box is
-            # hidden: switch it off, and say so
-            self.focal_check.setChecked(False)
-            self.set_status(
-                "The focal mixture is for PG/SD; switched off for this SHG trace.",
-                "warn",
-            )
-        self.crystal_box.setVisible(shg)
-        self.geometry_box.setVisible(shg)
+        # set_applicable, so that a search in the form does not bring them back
+        self.disp_box.set_applicable(not shg)
+        self.smear_box.set_applicable(not shg)  # SHG's smearing is in Beam geometry
+        self.focal_box.set_applicable(not shg)  # the focal mixture is PG/SD's
+        self.crystal_box.set_applicable(shg)
+        self.geometry_box.set_applicable(shg)
+        self._switch_off_carried_models(shg)
         if shg:
             # thickness, focal length and the switch are shared with the slab and
             # the focal mixture, which may have changed them
@@ -1250,6 +1245,17 @@ class StageRetrieve(RunControls, Stage):
                 checkbox.blockSignals(False)
             self._refresh_crystal()
 
+    def _switch_off_carried_models(self, shg: bool) -> None:
+        """Switch off a PG/SD model left on for SHG data, and say so."""
+        if shg and self.state.retrieve.focal:
+            # left on from PG/SD data, it would fail the run and its box is
+            # hidden: switch it off, and say so
+            self.focal_check.setChecked(False)
+            self.set_status(
+                "The focal mixture is for PG/SD; switched off for this SHG trace.",
+                "warn",
+            )
+
     def _refresh_crystal(self) -> None:
         """Enable the controls the settings use and describe the crystal they give.
 
@@ -1268,26 +1274,38 @@ class StageRetrieve(RunControls, Stage):
             crossing and p.polarization == "perpendicular"
         )
         self._update_solver_caps()  # the smearing controls depend on the beams
-        geometry, td = beam_geometry(p), self.state.tracedata
-        if geometry is not None and td is not None:
-            alpha = math.degrees(geometry.crossing_half_angle)
-            kernel = smearing.shg_two_beam_kernel(geometry, pulse_wavelength(td))
-            sigma = kernel.sigma_delta
-            self.geometry_readout.setText(
-                f"Crossing half-angle α = {alpha:.3f}°\n"
-                f"Delay smearing σ = {sigma * 1e15:.2f} fs rms "
-                f"({2.3548 * sigma * 1e15:.2f} fs FWHM)"
-            )
-        else:
-            self.geometry_readout.setText("Collinear beams: no delay smearing")
+        self.geometry_readout.setText(self._geometry_summary())
         self.crystal_readout.setText(self._crystal_summary())
+
+    def _geometry_summary(self) -> str:
+        """Describe the beams' crossing and delay smearing, or why there are none."""
+        try:
+            geometry = beam_geometry(self.state.retrieve)
+        except ValueError as err:
+            return f"No valid geometry: {err}"
+        if geometry is None:
+            return "Collinear beams: no delay smearing"
+        # the same kernel the run builds (session.pipeline.smearing_kernel)
+        kernel = smearing.shg_two_beam_kernel(
+            geometry, pulse_wavelength(self.state.tracedata)
+        )
+        return (
+            f"Crossing half-angle α = {math.degrees(geometry.crossing_half_angle):.3f}°\n"
+            f"Delay smearing σ = {kernel.sigma_delta * 1e15:.2f} fs rms "
+            f"({2.3548 * kernel.sigma_delta * 1e15:.2f} fs FWHM)"
+        )
 
     def _crystal_summary(self) -> str:
         """Describe the crystal the settings give, or why they give none."""
         p = self.state.retrieve
         td = self.state.tracedata
+        if td is None and p.angle_mode == "tilt":
+            # the refraction, and so the internal angle and the path, depend on
+            # the carrier; the phase-matched wavelength is not used in this mode
+            return "The internal angle and path need a trace's carrier."
         try:
             setup = crystal_setup(p)
+            # without a trace, the wavelength the crystal is tuned to
             omega0 = (
                 td.omega0_pulse
                 if td is not None
@@ -1608,9 +1626,14 @@ class StageRetrieve(RunControls, Stage):
         has_fit_tau0 = "fit_tau0" in params
         has_fit_smearing = "fit_smearing" in params
         self.extra_box.setEnabled(has_fit_thickness or has_fit_tau0 or has_fit_smearing)
-        # A crystal's thickness is not fitted yet (issue #26).
+        # A crystal's thickness is not fitted yet (issue #26). Untick the box
+        # rather than leave it greyed and ticked: the session would warn that the
+        # ticked fit is not applied.
+        crystal = self._is_shg() and self.state.retrieve.dispersive
+        if crystal:
+            self.fit_thickness_check.setChecked(False)
         self.fit_thickness_check.setEnabled(
-            has_fit_thickness and self.state.retrieve.dispersive and not self._is_shg()
+            has_fit_thickness and self.state.retrieve.dispersive and not crystal
         )
         self.fit_tau0_check.setEnabled(has_fit_tau0)
         # the width needs a kernel: for SHG, crossing beams

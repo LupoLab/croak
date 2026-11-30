@@ -117,7 +117,7 @@ def test_noise_on_an_all_zero_trace_stays_zero(stage):
 
 
 def test_preview_failure_is_reported(stage, monkeypatch):
-    def fail():
+    def fail(preview=False):
         raise ValueError("bad grid")
 
     monkeypatch.setattr(stage, "_pulse", fail)
@@ -127,7 +127,7 @@ def test_preview_failure_is_reported(stage, monkeypatch):
 
 
 def test_generate_failure_stays_on_the_page(stage, monkeypatch):
-    def fail():
+    def fail(preview=False):
         raise ValueError("bad grid")
 
     monkeypatch.setattr(stage, "_pulse", fail)
@@ -192,7 +192,6 @@ def test_preview_draws_the_four_panels(stage):
 
 
 def test_shg_traces_can_be_made_through_the_retrieve_stages_crystal(stage):
-    from croak.crystals import depth_points
     from croak.forward import maketrace
     from croak.session.pipeline import crystal_setup
 
@@ -212,7 +211,7 @@ def test_shg_traces_can_be_made_through_the_retrieve_stages_crystal(stage):
         "shg",
         material=setup,
         thickness=100e-6,
-        npoints=depth_points(setup, grid.omega, omega0, 100e-6),
+        npoints=setup.depth_points(grid.omega, omega0, 100e-6),
         omega0=omega0,
     )
     pos = grid.omega + 2 * omega0 > 0
@@ -225,6 +224,33 @@ def test_shg_traces_can_be_made_through_the_retrieve_stages_crystal(stage):
     # a zero thickness is the thin medium again
     stage.crystal_thickness.set_value(0.0)
     np.testing.assert_array_equal(stage._signal_trace(grid, ew, omega0)[2], ideal)
+
+
+def test_the_crystal_preview_is_coarser_and_shows_the_same_trace(stage):
+    from croak.gui.stage_synthetic import CRYSTAL_PREVIEW_COARSENING as K
+
+    stage.interaction.setCurrentText("shg")
+    full_grid = stage._pulse()[0]
+    # without the crystal the preview is on the full grid
+    assert stage._pulse(preview=True)[0].n == full_grid.n
+    stage.use_crystal.setChecked(True)
+    stage.crystal_thickness.set_value(100.0)
+    coarse_grid = stage._pulse(preview=True)[0]
+    # the same window, every K-th sample
+    assert coarse_grid.n == full_grid.n // K
+    assert coarse_grid.dt == pytest.approx(K * full_grid.dt)
+
+    def shown(preview):
+        grid, ew, omega0 = stage._pulse(preview=preview)
+        return stage._measured(*stage._signal_trace(grid, ew, omega0))
+
+    (_, coarse), (_, full) = shown(True), shown(False)
+    # The coarse grid is a subset of the full one and still holds the pulse's
+    # band, so the trace the window shows agrees to rounding (measured 1e-13 of
+    # the peak); 1e-9 leaves room for platform FFT differences.
+    np.testing.assert_allclose(coarse, full, rtol=0.0, atol=1e-9 * full.max())
+    stage._recompute()
+    assert stage._last[0].n == coarse_grid.n
 
 
 def test_the_crystal_is_for_shg_only(stage):

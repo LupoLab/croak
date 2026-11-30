@@ -21,7 +21,9 @@ from croak.constants import C
 from croak.crystals import CrystalSetup, UniaxialCrystal
 from croak.geometry import TwoBeamGeometry
 from croak.grid import Grid
+from croak.interactions import get_interaction
 from croak.maths import wlfreq
+from croak.medium import Medium, Propagation
 
 
 def _sellmeier(b, c):
@@ -183,23 +185,11 @@ def test_tuning_beyond_total_internal_reflection_raises():
 
 
 # -- propagation constants -------------------------------------------------------
-def test_isotropic_material_shares_one_beta():
-    prop = crystals.propagation("SiO2", GRID.omega, W0, 10e-6)
-    np.testing.assert_array_equal(prop.beta_in, prop.beta_sig)
-    np.testing.assert_array_equal(prop.sig_amp, 1.0)
-    assert prop.path_length == 10e-6
-
-
-def test_no_material_is_dispersionless():
-    prop = crystals.propagation(None, GRID.omega, W0, 0.0)
-    np.testing.assert_array_equal(prop.beta_in, 0.0)
-
-
 def test_crystal_propagation_carries_the_exact_mismatch():
     # beta_sig(O1+O2) - beta_in(O1) - beta_in(O2) must equal the physical mismatch
     # k_s(w1+w2) - k_z(w1) - k_z(w2): the frame terms cancel exactly.
     setup = _tuned(geometry=TwoBeamGeometry(5e-3, 0.1), polarization="parallel")
-    prop = crystals.propagation(setup, GRID.omega, W0, 10e-6)
+    prop = setup.propagation(GRID.omega, W0, 10e-6)
     i1, i2 = 128 + 10, 128 - 25  # centred indices of two grid frequencies
     i_s = i1 + i2 - 128  # their sum on the centred grid
     model = prop.beta_sig[i_s] - prop.beta_in[i1] - prop.beta_in[i2]
@@ -219,7 +209,7 @@ def test_crystal_propagation_carries_the_exact_mismatch():
 
 def test_crystal_prefactor_is_omega_over_n_normalised_at_the_carrier():
     setup = _tuned()
-    prop = crystals.propagation(setup, GRID.omega, W0, 10e-6)
+    prop = setup.propagation(GRID.omega, W0, 10e-6)
     assert prop.sig_amp[128] == pytest.approx(1.0)
     theta = setup.internal_angle(W0)
     ws = GRID.omega[140] + 2 * W0
@@ -233,10 +223,11 @@ def test_crystal_prefactor_is_omega_over_n_normalised_at_the_carrier():
 def test_crystal_propagation_zeroes_frequencies_without_light():
     # a grid wide enough to reach negative absolute frequency at its low edge
     grid = Grid(64, dt=0.05e-15)
-    prop = crystals.propagation(_tuned(), grid.omega, W0, 10e-6)
+    prop = _tuned().propagation(grid.omega, W0, 10e-6)
     dark = grid.omega + W0 <= 0
     assert dark.any()
     assert np.all(prop.beta_in[dark] == 0.0)
+    assert np.all(prop.in_amp[dark] == 0.0)
     assert np.all(np.isfinite(prop.beta_in) & np.isfinite(prop.beta_sig))
 
 
@@ -254,9 +245,9 @@ def test_depth_rule_resolves_the_oscillation(phi):
 
 def test_depth_points_grow_with_thickness():
     setup = _tuned()
-    assert crystals.depth_points(setup, GRID.omega, W0, 0.0) == 1
-    thin = crystals.depth_points(setup, GRID.omega, W0, 10e-6)
-    thick = crystals.depth_points(setup, GRID.omega, W0, 100e-6)
+    assert setup.depth_points(GRID.omega, W0, 0.0) == 1
+    thin = setup.depth_points(GRID.omega, W0, 10e-6)
+    thick = setup.depth_points(GRID.omega, W0, 100e-6)
     assert 3 < thin < thick
     # the mismatch scales with L, so phi does too (up to the +3 and the ceiling)
     assert thick - 3 == pytest.approx(10 * (thin - 3), abs=10)
@@ -265,8 +256,8 @@ def test_depth_points_grow_with_thickness():
 def test_depth_points_subsample_a_fine_grid():
     setup = _tuned()
     fine = Grid(1024, dt=3.0e-15)  # the same band as GRID, four times the points
-    assert crystals.depth_points(setup, fine.omega, W0, 50e-6) == pytest.approx(
-        crystals.depth_points(setup, GRID.omega, W0, 50e-6), abs=1
+    assert setup.depth_points(fine.omega, W0, 50e-6) == pytest.approx(
+        setup.depth_points(GRID.omega, W0, 50e-6), abs=1
     )
 
 
@@ -357,14 +348,16 @@ def test_crossing_wavevector_matches_internal_refraction():
 def test_transparency_limits_the_signal_and_the_depth_count():
     narrow = UniaxialCrystal("BBO-like", BBO.n_o, BBO.n_e, (380e-9, 1500e-9))
     setup = CrystalSetup(narrow, math.radians(29.2), phase_match_wavelength=800e-9)
-    prop = crystals.propagation(setup, GRID.omega, W0, 50e-6)
+    prop = setup.propagation(GRID.omega, W0, 50e-6)
     outside = ~narrow.transparent(GRID.omega + 2 * W0)
     assert outside.any()
     assert np.all(prop.sig_amp[outside] == 0.0)
     assert np.all(prop.beta_sig[outside] == 0.0)
+    # every fundamental lies inside this range, so all are transmitted
+    np.testing.assert_array_equal(prop.in_amp, 1.0)
     # pairs whose signal is absorbed no longer drive the node count
-    wide = crystals.depth_points(_tuned(), GRID.omega, W0, 100e-6)
-    assert crystals.depth_points(setup, GRID.omega, W0, 100e-6) < wide
+    wide = _tuned().depth_points(GRID.omega, W0, 100e-6)
+    assert setup.depth_points(GRID.omega, W0, 100e-6) < wide
 
 
 @pytest.mark.parametrize(
@@ -388,12 +381,10 @@ def test_setup_rejects_an_invalid_angle_or_carrier(kwargs, omega0, match):
         (50e-6, "uniform", "Gauss"),
     ],
 )
-def test_check_medium_rejects_bad_crystal_inputs(thickness, quadrature, match):
-    from croak.interactions import get_interaction
-
+def test_check_rejects_bad_crystal_inputs(thickness, quadrature, match):
     with pytest.raises(ValueError, match=match):
-        crystals.check_medium(
-            get_interaction("shg"), _tuned(), thickness, 99, GRID.omega, W0, quadrature
+        _tuned().check(
+            get_interaction("shg"), thickness, 99, GRID.omega, W0, quadrature
         )
 
 
@@ -414,23 +405,19 @@ def test_setup_rejects_an_invalid_phase_match_wavelength(wavelength):
 @pytest.mark.parametrize("thickness", [-100e-6, math.nan, math.inf])
 def test_depth_points_rejects_an_invalid_thickness(thickness):
     with pytest.raises(ValueError, match="finite and >= 0"):
-        crystals.depth_points(_tuned(), GRID.omega, W0, thickness)
+        _tuned().depth_points(GRID.omega, W0, thickness)
 
 
 @pytest.mark.parametrize("thickness", [0.0, 100e-6])
 def test_a_grid_the_crystal_is_opaque_over_is_refused(thickness):
     # Every fundamental (about 560-1400 nm) lies outside 1.5-2 um. At zero thickness
     # the model would otherwise return an all-zero trace without a word.
-    from croak.interactions import get_interaction
-
     opaque = UniaxialCrystal("BBO-like", BBO.n_o, BBO.n_e, (1.5e-6, 2e-6))
     setup = CrystalSetup(opaque, math.radians(29.2), phase_match_wavelength=800e-9)
     with pytest.raises(ValueError, match="transparent over 1500-2000 nm"):
-        crystals.check_medium(
-            get_interaction("shg"), setup, thickness, 999, GRID.omega, W0
-        )
+        setup.check(get_interaction("shg"), thickness, 999, GRID.omega, W0)
     with pytest.raises(ValueError, match="no pair of grid frequencies"):
-        crystals.depth_points(setup, GRID.omega, W0, thickness)
+        setup.depth_points(GRID.omega, W0, thickness)
 
 
 def test_a_crystal_without_a_transparency_range_names_the_grid_when_opaque():
@@ -463,12 +450,12 @@ def test_depth_points_include_the_arms_drift():
     phi = float(np.max(np.abs(dk))) * path / 2
     phi_bisector = float(np.max(np.abs(bisector))) * path / 2
     assert phi - phi_bisector > 5.0
-    assert crystals.depth_points(toward, grid.omega, W0, 500e-6) == math.ceil(phi) + 3
+    assert toward.depth_points(grid.omega, W0, 500e-6) == math.ceil(phi) + 3
     # out of the principal plane there is no drift to add
     dk_par, *_ = crystals._pair_mismatch(
         parallel, grid.omega, W0, parallel._carrier(W0)
     )
-    assert crystals.depth_points(parallel, grid.omega, W0, 500e-6) == (
+    assert parallel.depth_points(grid.omega, W0, 500e-6) == (
         math.ceil(float(np.max(np.abs(dk_par))) * parallel.path_length(500e-6, W0) / 2)
         + 3
     )
@@ -501,10 +488,13 @@ def test_tilt_field_error_needs_a_delay():
 
 
 def test_builtin_bbo_phase_matches_800_nm_at_the_papers_cut():
-    # Tamosauskas et al. 2018 (optmat's recommended BBO, both rays) give the
-    # collinear Type I SHG angle of 800 nm as 29.23 degrees, consistent with the
-    # paper's nominal 29.2 degree cut; optmat pins 29.226 (TC-1095). The tilt
-    # solve converges far below the 1e-3 degree tolerance.
+    # Tamosauskas et al., Opt. Mater. Express 8, 1410 (2018) (optmat's
+    # recommended BBO, both rays) give the collinear Type I SHG angle of 800 nm
+    # as 29.226 degrees with optmat's air-relative reading of the formula
+    # (29.211 read in vacuum); optmat pins 29.226 (TC-1095). Matching the
+    # paper's nominal 29.2 degree cut is a consistency check, not an independent
+    # one: the formula was fitted partly to phase-matching data of such crystals.
+    # The tilt solve converges far below the 1e-3 degree tolerance.
     bbo = crystals.builtin_crystal("BBO")
     setup = CrystalSetup(bbo, math.radians(29.2), phase_match_wavelength=800e-9)
     assert math.degrees(setup.internal_angle(W0)) == pytest.approx(29.226, abs=1e-3)
@@ -534,3 +524,76 @@ def test_a_builtin_crystal_missing_from_optmat_is_a_value_error(monkeypatch):
     monkeypatch.setattr(crystals, "default_model", missing)
     with pytest.raises(ValueError, match="the installed optmat has no indices for BBO"):
         crystals._load_crystal.__wrapped__("BBO")
+
+
+# -- the medium interface ---------------------------------------------------------
+def test_a_crystal_setup_is_a_dispersive_medium():
+    setup = _tuned()
+    assert isinstance(setup, Medium)
+    assert setup.dispersive
+    assert isinstance(setup.propagation(GRID.omega, W0, 10e-6), Propagation)
+
+
+def test_check_accepts_enough_nodes_for_shg():
+    setup = _tuned()
+    needed = setup.depth_points(GRID.omega, W0, 50e-6)
+    setup.check(get_interaction("shg"), 50e-6, needed, GRID.omega, W0)
+    with pytest.raises(ValueError, match=f"npoints >= {needed}"):
+        setup.check(get_interaction("shg"), 50e-6, needed - 1, GRID.omega, W0)
+
+
+@pytest.mark.parametrize("interaction", ["pg", "sd"])
+def test_check_refuses_an_interaction_other_than_shg(interaction):
+    with pytest.raises(ValueError, match="Type I SHG only"):
+        _tuned().check(get_interaction(interaction), 0.0, 1, GRID.omega, W0)
+
+
+@pytest.mark.parametrize("thickness", [-100e-6, math.nan, math.inf])
+def test_propagation_and_path_reject_an_invalid_thickness(thickness):
+    setup = _tuned()
+    with pytest.raises(ValueError, match="finite and >= 0"):
+        setup.propagation(GRID.omega, W0, thickness)
+    with pytest.raises(ValueError, match="finite and >= 0"):
+        setup.path_length(thickness, W0)
+
+
+@pytest.mark.parametrize("wavelength", [0.0, -800e-9, math.nan, math.inf])
+def test_phase_matching_angle_rejects_an_invalid_wavelength(wavelength):
+    # refused before any division, so no RuntimeWarning (warnings are errors here)
+    with pytest.raises(ValueError, match="finite and > 0 m"):
+        crystals.phase_matching_angle(BBO, wavelength)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(polarization="perpendicular"),
+        dict(polarization="parallel"),
+        dict(delayed_beam="toward_axis"),
+        dict(polarization="perpendicular", delayed_beam="away_from_axis"),
+    ],
+)
+def test_setup_refuses_beam_settings_without_a_geometry(kwargs):
+    with pytest.raises(ValueError, match="give them with a geometry"):
+        _tuned(**kwargs)
+
+
+def test_setup_validates_the_delayed_beam_whenever_given():
+    # out of the principal plane the side is ignored, but a bad value is still caught
+    geometry = TwoBeamGeometry(5e-3, 0.1)
+    with pytest.raises(ValueError, match="delayed_beam must be"):
+        _tuned(geometry=geometry, polarization="parallel", delayed_beam="bogus")
+    ignored = _tuned(
+        geometry=geometry, polarization="parallel", delayed_beam="toward_axis"
+    )
+    assert ignored.arm_shift(W0) == 0.0
+
+
+def test_fundamentals_outside_the_range_are_not_transmitted():
+    # a range ending at 1 um: the red third of the fundamentals is absorbed
+    cut = UniaxialCrystal("BBO-like", BBO.n_o, BBO.n_e, (0.3e-6, 1.0e-6))
+    setup = CrystalSetup(cut, math.radians(29.2), phase_match_wavelength=800e-9)
+    prop = setup.propagation(GRID.omega, W0, 50e-6)
+    absorbed = wlfreq(GRID.omega + W0) > 1.0e-6
+    assert 0.2 < absorbed.mean() < 0.5
+    np.testing.assert_array_equal(prop.in_amp, np.where(absorbed, 0.0, 1.0))

@@ -17,6 +17,7 @@ import pytest
 from conftest import write_experiment_h5
 
 import croak
+from croak.grid import Grid
 from croak.session import (
     SessionOptions,
     assemble_load_data,
@@ -466,6 +467,8 @@ def test_solver_kwargs_forward_extra_fit_flags():
     class _TD:
         Iomega = None
         interaction = "pg"  # a dispersive PG slab
+        grid = Grid(64, dt=3e-15)
+        omega0_pulse = 2.4e15
 
     boot = bootstrap_solver_kwargs(p, _TD())
     assert boot["fit_thickness"] is True
@@ -576,6 +579,8 @@ def test_run_retrieval_forwards_the_warm_start_centres(monkeypatch):
         Iomega = None
         interaction = "pg"
         omega0_pulse = 2.4e15
+        grid = Grid(64, dt=3e-15)
+        marginal_corrected = False
 
     session_pipeline.run_retrieval(p, _TD(), extras_seed=_seed_result())
 

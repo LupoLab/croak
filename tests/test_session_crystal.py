@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -12,6 +13,7 @@ from croak import crystals
 from croak.crystals import CrystalSetup
 from croak.grid import Grid
 from croak.maths import wlfreq
+from croak.medium import IsotropicSlab
 from croak.session import pipeline as session_pipeline
 from croak.session.options import SessionOptions
 from croak.session.params import RetrieveParams
@@ -34,6 +36,7 @@ def _td(interaction="shg"):
         grid=Grid(64, dt=3e-15),
         omega0_pulse=W0,
         Iomega=None,
+        marginal_corrected=False,
     )
 
 
@@ -76,35 +79,42 @@ def test_crystal_setup_refuses_an_unknown_angle_mode():
 
 @pytest.mark.parametrize(
     ("dispersive", "interaction", "expected"),
-    [(False, "shg", type(None)), (True, "pg", str), (True, "shg", CrystalSetup)],
+    [
+        (False, "shg", IsotropicSlab(None)),
+        (True, "pg", IsotropicSlab("BK7")),
+        (True, "shg", CrystalSetup),
+    ],
 )
 def test_retrieval_medium_is_a_slab_or_a_crystal(dispersive, interaction, expected):
     p = RetrieveParams(dispersive=dispersive, material="BK7")
     medium = retrieval_medium(p, _td(interaction))
-    assert isinstance(medium, expected)
-    if expected is str:
-        assert medium == "BK7"
+    if isinstance(expected, IsotropicSlab):
+        assert medium == expected
+    else:
+        assert isinstance(medium, expected)
 
 
 def test_retrieval_npoints_gives_a_crystal_the_nodes_it_needs():
     td = _td()
     p = RetrieveParams(dispersive=True, thickness_um=100.0, npoints=2)
     medium = retrieval_medium(p, td)
-    needed = crystals.depth_points(medium, td.grid.omega, W0, 100e-6)
+    needed = medium.depth_points(td.grid.omega, W0, 100e-6)
     assert needed > 2
     # the crystal's own count, whatever the slab's (GUI-tied) npoints says
     assert retrieval_npoints(p, td, medium, 100e-6) == needed
     many = RetrieveParams(dispersive=True, thickness_um=100.0, npoints=needed + 50)
     assert retrieval_npoints(many, td, medium, 100e-6) == needed
     # a slab keeps the settings' count
-    assert retrieval_npoints(p, _td("pg"), "BK7", 100e-6) == 2
+    assert retrieval_npoints(p, _td("pg"), IsotropicSlab("BK7"), 100e-6) == 2
+    # so does a crystal of zero thickness, which needs no depth integral
+    assert retrieval_npoints(p, td, medium, 0.0) == 2
 
 
 def test_a_crystals_thickness_is_not_fitted_yet():
     p = RetrieveParams(solver="lbfgs-ad", dispersive=True, fit_thickness=True)
-    assert fits_thickness(p, "BK7") is True
+    assert fits_thickness(p, IsotropicSlab("BK7")) is True
     assert fits_thickness(p, crystal_setup(p)) is False
-    assert fits_thickness(p, None) is False
+    assert fits_thickness(p, IsotropicSlab(None)) is False
     td = _td()
     assert bootstrap_solver_kwargs(p, td)["fit_thickness"] is False
     assert covariance_kwargs(p, td)["fit_thickness"] is False
@@ -119,8 +129,111 @@ def test_run_retrieval_does_not_fit_a_crystals_thickness(monkeypatch):
 
     monkeypatch.setattr(session_pipeline, "retrieve_from_tracedata", _fake)
     p = RetrieveParams(solver="lbfgs-ad", dispersive=True, fit_thickness=True)
-    session_pipeline.run_retrieval(p, _td())
+    # the ticked fit is not applied, and the user is told so once
+    with pytest.warns(UserWarning, match="crystal's thickness is not fitted yet"):
+        session_pipeline.run_retrieval(p, _td())
     assert captured["fit_thickness"] is False
+
+
+def test_run_uncertainty_warns_that_a_crystals_thickness_is_not_fitted(monkeypatch):
+    monkeypatch.setattr(
+        session_pipeline, "estimate_fwhm_uncertainty", lambda *a, **k: "u"
+    )
+    rp = RetrieveParams(solver="lbfgs-ad", dispersive=True, fit_thickness=True)
+    td = _td()
+    td.trace = np.ones((4, 3))
+    up = session_pipeline.UncertaintyParams(method="delay")
+    with pytest.warns(UserWarning, match="crystal's thickness is not fitted yet"):
+        session_pipeline.run_uncertainty(up, rp, SimpleNamespace(omega0=W0), td)
+
+
+@pytest.mark.parametrize("dispersive", [False, True])
+def test_a_slabs_thickness_fit_does_not_warn(monkeypatch, dispersive):
+    # without dispersion the fit is off as before, and a slab's is fitted: neither
+    # is the crystal's silent drop, so neither warns (warnings are errors here)
+    captured: dict = {}
+
+    def _fake(td, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(spectrum=np.ones(64))
+
+    monkeypatch.setattr(session_pipeline, "retrieve_from_tracedata", _fake)
+    p = RetrieveParams(solver="lbfgs-ad", dispersive=dispersive, fit_thickness=True)
+    session_pipeline.run_retrieval(p, _td("pg"))
+    assert captured["fit_thickness"] is dispersive
+
+
+# The repro of the review of #37: the envelope is evaluated on p.npoints nodes
+# (6 here), the crystal needs its own count (10 for this trace), and the solver
+# refused the mismatch with "depth_weight must have one entry per quadrature
+# node". The session now refuses the combination up front, with the reason.
+ENVELOPE_CRYSTAL = RetrieveParams(
+    solver="lbfgs-ad",
+    dispersive=True,
+    thickness_um=30.0,
+    npoints=6,
+    envelope=True,
+    envelope_zr_um=100.0,
+    envelope_lw_um=100.0,
+    polarization="parallel",
+)
+
+
+def test_run_retrieval_refuses_the_envelope_with_a_crystal(monkeypatch):
+    monkeypatch.setattr(
+        session_pipeline,
+        "retrieve_from_tracedata",
+        lambda td, **kw: pytest.fail("the envelope must be refused before solving"),
+    )
+    with pytest.raises(ValueError, match="generation envelope.*crystal"):
+        session_pipeline.run_retrieval(ENVELOPE_CRYSTAL, _td())
+
+
+@pytest.mark.parametrize("method", ["parametric", "delay", "thickness"])
+def test_the_bootstraps_refuse_the_envelope_with_a_crystal(monkeypatch, method):
+    # the bootstraps and the thickness bootstrap (whose node count changes per
+    # draw) all build on bootstrap_solver_kwargs
+    monkeypatch.setattr(
+        session_pipeline,
+        "estimate_fwhm_uncertainty",
+        lambda *a, **k: pytest.fail("the envelope must be refused before running"),
+    )
+    td = _td()
+    td.trace = np.ones((4, 3))
+    up = session_pipeline.UncertaintyParams(method=method, noise_source="manual")
+    with pytest.raises(ValueError, match="generation envelope.*crystal"):
+        session_pipeline.run_uncertainty(
+            up, ENVELOPE_CRYSTAL, SimpleNamespace(omega0=W0), td
+        )
+
+
+def test_a_slab_keeps_the_envelope():
+    p = replace(ENVELOPE_CRYSTAL, material="BK7")
+    weights = bootstrap_solver_kwargs(p, _td("pg"))["depth_weight"]
+    assert weights.shape == (p.npoints,)
+
+
+@pytest.mark.parametrize(
+    "method", ["parametric", "delay", "frequency", "thickness", "covariance"]
+)
+def test_every_uncertainty_method_refuses_a_marginal_corrected_trace(
+    monkeypatch, method
+):
+    # The review of #37: retrieve thin from a corrected trace, tick the crystal,
+    # run the uncertainty. Every method used to model the crystal through it.
+    for name in ("estimate_fwhm_uncertainty", "covariance_uncertainty"):
+        monkeypatch.setattr(
+            session_pipeline,
+            name,
+            lambda *a, **k: pytest.fail("the trace must be refused before running"),
+        )
+    td = _td()
+    td.marginal_corrected = True
+    td.trace = np.ones((4, 3))
+    rp = RetrieveParams(solver="lbfgs-ad", dispersive=True, thickness_um=50.0)
+    up = session_pipeline.UncertaintyParams(method=method, noise_source="manual")
+    with pytest.raises(ValueError, match="marginal-corrected.*Check stage"):
+        session_pipeline.run_uncertainty(up, rp, SimpleNamespace(omega0=W0), td)
 
 
 def test_a_retrieval_crossing_in_the_principal_plane_checks_the_tilt(monkeypatch):
@@ -171,8 +284,8 @@ def test_run_retrieval_passes_the_crystal_and_its_nodes(monkeypatch):
     session_pipeline.run_retrieval(p, td)
     assert isinstance(captured["material"], CrystalSetup)
     assert captured["thickness"] == pytest.approx(50e-6)
-    assert captured["npoints"] == crystals.depth_points(
-        captured["material"], td.grid.omega, W0, 50e-6
+    assert captured["npoints"] == captured["material"].depth_points(
+        td.grid.omega, W0, 50e-6
     )
 
 
@@ -181,8 +294,8 @@ def test_uncertainty_kwargs_carry_the_crystal():
     td = _td()
     for kwargs in (bootstrap_solver_kwargs(p, td), covariance_kwargs(p, td)):
         assert isinstance(kwargs["material"], CrystalSetup)
-        assert kwargs["npoints"] >= crystals.depth_points(
-            kwargs["material"], td.grid.omega, W0, 50e-6
+        assert kwargs["npoints"] >= kwargs["material"].depth_points(
+            td.grid.omega, W0, 50e-6
         )
 
 
@@ -233,6 +346,7 @@ def _tilt_case(n=256, dt=1.5e-15):
         delays=np.linspace(-30e-15, 30e-15, 21),
         trace=np.ones((n, 21)),
         Iomega=None,
+        marginal_corrected=False,
     )
     p = RetrieveParams(
         dispersive=True,

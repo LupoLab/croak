@@ -481,6 +481,40 @@ def _shg_trace(stage):
     return stage
 
 
+@pytest.mark.parametrize(
+    ("interaction", "query", "hidden"),
+    [
+        # the review of #37: on PG data a search for "thickness" brought back the
+        # crystal and geometry groups once cleared, and on SHG data a search for
+        # "material" brought back the slab, whose material is then ignored
+        ("pg", "thickness", ("crystal_box", "geometry_box")),
+        ("shg", "material", ("disp_box",)),
+        # and the PG/SD smearing and focal mixture, hidden for SHG since #38
+        ("shg", "focal", ("smear_box", "focal_box")),
+    ],
+)
+def test_retrieve_form_search_keeps_the_other_mediums_groups_hidden(
+    qtbot, interaction, query, hidden
+):
+    from croak.grid import Grid
+
+    stage = StageRetrieve(WizardState())
+    qtbot.addWidget(stage)
+    stage.show()
+    stage.state.tracedata = SimpleNamespace(
+        interaction=interaction,
+        grid=Grid(64, dt=3e-15),
+        omega0_pulse=2.3546e15,
+        Iomega=None,
+    )
+    stage.on_enter()
+    assert stage.form.find is not None
+    for text in (query, ""):
+        stage.form.find.setText(text)
+        for name in hidden:
+            assert getattr(stage, name).isHidden(), (name, text)
+
+
 def test_stage_retrieve_shows_the_crystal_for_shg_and_the_slab_otherwise(stage):
     stage.state.tracedata = SimpleNamespace(interaction="pg", omega0_pulse=2.35e15)
     stage.on_enter()
@@ -565,11 +599,36 @@ def test_stage_retrieve_crystal_readout_without_a_trace(stage):
     assert "θ inside" in stage._crystal_summary()
 
 
+def test_stage_retrieve_tilt_mode_without_a_trace_has_no_carrier(stage):
+    # the phase-matched wavelength is disabled in tilt mode, so it is not used
+    # as a stand-in carrier
+    stage.state.tracedata = None
+    stage.state.retrieve.angle_mode = "tilt"
+    assert stage._crystal_summary() == (
+        "The internal angle and path need a trace's carrier."
+    )
+
+
+def test_stage_retrieve_zero_focal_length_is_explained(stage):
+    # a session can hold focal_f_mm = 0, which the spin box cannot reach; the
+    # read-outs explain it instead of raising ZeroDivisionError in the slot
+    _shg_trace(stage)
+    stage.state.retrieve.focal_f_mm = 0.0
+    stage._refresh_crystal()
+    assert stage.geometry_readout.text().startswith("No valid geometry:")
+    assert stage.crystal_readout.text().startswith("No valid crystal:")
+
+
 def test_stage_retrieve_thickness_fit_is_off_for_a_crystal(stage):
     _shg_trace(stage)
     stage.solver_combo.setCurrentText("lbfgs-ad")
-    stage._on_dispersive_changed(True)
+    stage.fit_thickness_check.setChecked(True)
+    assert stage.state.retrieve.fit_thickness
+    stage.crystal_check.setChecked(True)
+    # greyed and unticked, so the session has no ignored fit to warn about
     assert not stage.fit_thickness_check.isEnabled()
+    assert not stage.fit_thickness_check.isChecked()
+    assert not stage.state.retrieve.fit_thickness
 
 
 def test_stage_retrieve_seeds_the_crystal_widgets_from_the_settings(stage):

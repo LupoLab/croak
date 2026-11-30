@@ -279,7 +279,7 @@ def test_resampling_bootstrap_frequency_multinomial_weights(fake_runner):
     [
         ({"thickness_sigma": -1e-6}, "thickness_sigma must be >= 0"),
         ({"n_resamples": 0}, "n_resamples must be >= 1"),
-        ({"material": ""}, "requires a dispersive `material`"),
+        ({"material": None}, "requires a dispersive `material`"),
     ],
 )
 def test_thickness_bootstrap_validates_inputs(kw, message):

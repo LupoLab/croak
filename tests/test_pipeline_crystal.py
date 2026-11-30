@@ -11,19 +11,21 @@ from __future__ import annotations
 import functools
 import math
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from test_crystals import BBO, W0
 
-from croak import crystals, preprocess
+from croak import preprocess
 from croak.covariance import parameter_covariance
 from croak.crystals import CrystalSetup
 from croak.forward import ForwardModel
 from croak.geometry import TwoBeamGeometry
 from croak.grid import Grid
 from croak.maths import wlfreq
-from croak.pipeline import retrieve_from_tracedata
+from croak.medium import IsotropicSlab
+from croak.pipeline import check_marginal_correction, retrieve_from_tracedata
 from croak.pulses import gaussian_pulse
 from croak.retrieve import ALGORITHMS
 from croak.uncertainty import thickness_bootstrap
@@ -44,7 +46,7 @@ def _tracedata(thickness):
     g = Grid(128, dt=1.5e-15)
     ew = gaussian_pulse(g, 10e-15, phases=(30e-30,))
     delays = 1.5e-15 * np.arange(-24, 25)
-    npoints = crystals.depth_points(CRYSTAL, g.omega, W0, thickness)
+    npoints = CRYSTAL.depth_points(g.omega, W0, thickness)
     model = ForwardModel(
         g.omega,
         delays,
@@ -77,7 +79,7 @@ def crystal_tracedata():
 
 
 def _depth_points(td, thickness=THICKNESS):
-    return crystals.depth_points(CRYSTAL, td.grid.omega, td.omega0_pulse, thickness)
+    return CRYSTAL.depth_points(td.grid.omega, td.omega0_pulse, thickness)
 
 
 @pytest.mark.parametrize("algorithm", sorted(ALGORITHMS))
@@ -182,7 +184,7 @@ def test_thickness_bootstrap_resolves_each_drawn_crystal(crystal_tracedata):
     )
     drawn = np.asarray(out.thicknesses)
     assert drawn.max() > THICKNESS
-    needed = crystals.depth_points(CRYSTAL, td.grid.omega, td.omega0_pulse, drawn.max())
+    needed = CRYSTAL.depth_points(td.grid.omega, td.omega0_pulse, drawn.max())
     assert needed > npoints  # the thickest draw would be refused at npoints
     assert np.all(np.isfinite(out.samples))
 
@@ -199,3 +201,13 @@ def test_a_crystal_refuses_a_marginal_corrected_trace(crystal_tracedata):
             thickness=THICKNESS,
             npoints=_depth_points(td),
         )
+
+
+@pytest.mark.parametrize("material", [None, "BK7", IsotropicSlab("SiO2")])
+def test_a_slab_accepts_a_marginal_corrected_trace(material):
+    # a slab (or no medium) models no phase-matching response to apply twice
+    check_marginal_correction(SimpleNamespace(marginal_corrected=True), material)
+
+
+def test_an_uncorrected_trace_passes_with_a_crystal():
+    check_marginal_correction(SimpleNamespace(marginal_corrected=False), CRYSTAL)

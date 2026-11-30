@@ -14,16 +14,16 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.integrate import cumulative_trapezoid
 
-from .crystals import CrystalSetup
 from .focal import FocalMixture
 from .maths import gauss
+from .medium import IsotropicSlab, MediumLike, as_medium
 from .preprocess import TraceData
 from .processing import TruthPulse
 from .result import RetrievalResult
 from .retrieve import ALGORITHMS, algorithm_params
 from .smearing import SmearingKernel
 
-__all__ = ["retrieve_from_tracedata", "initial_guess"]
+__all__ = ["retrieve_from_tracedata", "initial_guess", "check_marginal_correction"]
 
 Complex = NDArray[np.complex128]
 
@@ -134,6 +134,43 @@ def initial_guess(
     return (amp * np.exp(1j * phase)).astype(complex)
 
 
+def check_marginal_correction(td: TraceData, material: MediumLike) -> None:
+    """Raise if a marginal-corrected trace would be modelled through a crystal.
+
+    The marginal correction (``marginal_correct`` in
+    :func:`~croak.preprocess.load_and_clean`) rescales the trace's frequency rows
+    onto the spectrum-predicted SHG marginal, which divides out an estimate of
+    the crystal's phase-matching response; a medium that models that response
+    would apply it a second time. An isotropic slab (or no medium) models none.
+
+    :func:`retrieve_from_tracedata` calls this, as do a session's retrieval and
+    uncertainty runs. The uncertainty functions of :mod:`croak.uncertainty` and
+    :mod:`croak.covariance` take the trace as an array and cannot see the flag:
+    a caller that builds them directly calls this first.
+
+    Parameters
+    ----------
+    td : TraceData
+        The trace, whose ``marginal_corrected`` records the correction.
+    material : str, Medium or None
+        The medium the model propagates through (:data:`croak.medium.MediumLike`).
+
+    Raises
+    ------
+    ValueError
+        If ``td`` was marginal-corrected and ``material`` is a medium other than
+        an isotropic slab, such as a :class:`~croak.crystals.CrystalSetup`.
+    """
+    if td.marginal_corrected and not isinstance(as_medium(material), IsotropicSlab):
+        raise ValueError(
+            "the trace was marginal-corrected, which already divides out an "
+            "estimate of the crystal's phase-matching response; a crystal model "
+            "would apply it twice. Load the trace without marginal_correct (in "
+            "the GUI, untick 'Marginal correct (SHG)' on the Check stage) to "
+            "retrieve with the crystal"
+        )
+
+
 def retrieve_from_tracedata(
     td: TraceData,
     *,
@@ -143,7 +180,7 @@ def retrieve_from_tracedata(
     guess="auto",
     perfect_fwhm: float = 10e-15,
     truth: TruthPulse | None = None,
-    material: str | CrystalSetup | None = None,
+    material: MediumLike = None,
     thickness: float = 0.0,
     npoints: int = 20,
     smearing: SmearingKernel | None = None,
@@ -214,9 +251,9 @@ def retrieve_from_tracedata(
         Known complex pulse used when ``guess="truth"``.
     material, thickness, npoints
         Dispersive-slab parameters (dispersive propagation through a material):
-        a material name for PG and SD, or a :class:`croak.crystals.CrystalSetup`
-        for SHG in a Type I crystal (``npoints`` at least
-        :func:`croak.crystals.depth_points`).
+        a material name for PG and SD, or a medium such as a
+        :class:`croak.crystals.CrystalSetup` for SHG in a Type I crystal
+        (``npoints`` at least its :meth:`~croak.medium.Medium.depth_points`).
     smearing : SmearingKernel or None, optional
         Geometric time-smearing kernel of a non-collinear geometry (``None`` =
         off): BOXCARS for PG and SD, two beams for SHG. Only the autodiff solvers
@@ -313,7 +350,14 @@ def retrieve_from_tracedata(
     Returns
     -------
     RetrievalResult
+
+    Raises
+    ------
+    ValueError
+        If the trace was marginal-corrected and ``material`` models the crystal
+        (:func:`check_marginal_correction`), or ``algorithm`` is unknown.
     """
+    check_marginal_correction(td, material)
     if isinstance(guess, str):
         ew0 = initial_guess(
             td, mode=guess, perfect_fwhm=perfect_fwhm, truth=truth, rng=rng
@@ -342,13 +386,6 @@ def retrieve_from_tracedata(
                 stacklevel=2,
             )
         reg_spectrum = 0.0
-    if isinstance(material, CrystalSetup) and td.marginal_corrected:
-        raise ValueError(
-            "the trace was marginal-corrected, which already divides out an "
-            "estimate of the crystal's phase-matching response; a crystal model "
-            "would apply it twice. Load the trace without marginal_correct to "
-            "retrieve with the crystal"
-        )
     algo = algorithm.lower()
     if algo not in ALGORITHMS:
         raise ValueError(f"unknown algorithm {algorithm!r}")

@@ -19,6 +19,7 @@ from croak import io
 from croak.forward import maketrace, quadrature_nodes_weights
 from croak.grid import Grid
 from croak.maths import wlfreq
+from croak.medium import IsotropicSlab
 from croak.pulses import gaussian_pulse
 from croak.result import RetrievalResult
 from croak.retrieve import retrieve
@@ -381,7 +382,14 @@ def tiny_retrieval():
         omega0=wlfreq(800e-9),
         progress=False,
     )
-    td = SimpleNamespace(trace=trace, Iomega=None, interaction="pg")
+    td = SimpleNamespace(
+        trace=trace,
+        Iomega=None,
+        interaction="pg",
+        grid=g,
+        omega0_pulse=wlfreq(800e-9),
+        marginal_corrected=False,
+    )
     return result, td
 
 
@@ -467,7 +475,7 @@ def test_run_uncertainty_thickness_drops_the_thickness_fit(tiny_retrieval, spies
     kw = spies["boot"]
     assert kw["central_thickness"] == pytest.approx(20e-6)
     assert kw["thickness_sigma"] == pytest.approx(2e-6)
-    assert kw["material"] == rp.material
+    assert kw["material"] == IsotropicSlab(rp.material)
     for dropped in ("thickness", "fit_thickness", "polish"):
         assert dropped not in kw
 
@@ -680,7 +688,7 @@ def test_run_retrieval_uses_an_explicit_focal_mixture(monkeypatch):
 
     monkeypatch.setattr(session_pipeline, "focal_mixture_from_params", no_rebuild)
     monkeypatch.setattr(session_pipeline, "retrieve_from_tracedata", fake_retrieve)
-    td = SimpleNamespace(Iomega=None, delays=np.zeros(3))
+    td = SimpleNamespace(Iomega=None, delays=np.zeros(3), marginal_corrected=False)
     p = RetrieveParams(solver="copra")
     assert run_retrieval(p, td, focal=sentinel) == "result"
     assert seen["focal"] is sentinel
@@ -694,7 +702,9 @@ def test_run_retrieval_passes_the_spectral_weight_with_a_spectrum(monkeypatch):
         "retrieve_from_tracedata",
         lambda td, **kw: seen.update(kw),
     )
-    td = SimpleNamespace(Iomega=np.ones(4), delays=np.zeros(3))
+    td = SimpleNamespace(
+        Iomega=np.ones(4), delays=np.zeros(3), marginal_corrected=False
+    )
     run_retrieval(RetrieveParams(solver="copra", reg_spectrum=0.3), td)
     assert seen["reg_spectrum"] == 0.3
 
