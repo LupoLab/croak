@@ -1178,9 +1178,10 @@ class StageRetrieve(RunControls, Stage):
     def _update_medium_groups(self) -> None:
         """Show the crystal and beam geometry for SHG, the material slab otherwise."""
         shg = self._is_shg()
-        self.disp_box.setVisible(not shg)
-        self.crystal_box.setVisible(shg)
-        self.geometry_box.setVisible(shg)
+        # set_applicable, so that a search in the form does not bring them back
+        self.disp_box.set_applicable(not shg)
+        self.crystal_box.set_applicable(shg)
+        self.geometry_box.set_applicable(shg)
         if shg:
             # thickness, focal length and the switch are shared with the slab and
             # the focal mixture, which may have changed them

@@ -470,6 +470,35 @@ def _shg_trace(stage):
     return stage
 
 
+@pytest.mark.parametrize(
+    ("interaction", "query", "hidden"),
+    [
+        # the review of #37: on PG data a search for "thickness" brought back the
+        # crystal and geometry groups once cleared, and on SHG data a search for
+        # "material" brought back the slab, whose material is then ignored
+        ("pg", "thickness", ("crystal_box", "geometry_box")),
+        ("shg", "material", ("disp_box",)),
+    ],
+)
+def test_retrieve_form_search_keeps_the_other_mediums_groups_hidden(
+    qtbot, interaction, query, hidden
+):
+    from croak.grid import Grid
+
+    stage = StageRetrieve(WizardState())
+    qtbot.addWidget(stage)
+    stage.show()
+    stage.state.tracedata = SimpleNamespace(
+        interaction=interaction, grid=Grid(64, dt=3e-15), omega0_pulse=2.3546e15
+    )
+    stage.on_enter()
+    assert stage.form.find is not None
+    for text in (query, ""):
+        stage.form.find.setText(text)
+        for name in hidden:
+            assert getattr(stage, name).isHidden(), (name, text)
+
+
 def test_stage_retrieve_shows_the_crystal_for_shg_and_the_slab_otherwise(stage):
     stage.state.tracedata = SimpleNamespace(interaction="pg", omega0_pulse=2.35e15)
     stage.on_enter()
