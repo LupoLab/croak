@@ -298,7 +298,9 @@ straight to Retrieve. See
 
 Build a test trace (pulse shape, interaction, delays, optional dispersive slab,
 for SHG optionally the nonlinear crystal the Retrieve stage describes, and noise) using {func}`~croak.forward.maketrace`, previewed live. Useful for
-trying the workflow without data. The **duration** is the intensity (power) FWHM
+trying the workflow without data. Through the crystal, the live preview runs on
+a grid four times coarser in time, which still holds the pulse's spectrum and
+costs a small fraction as much; Continue generates the trace on the full grid. The **duration** is the intensity (power) FWHM
 of the temporal envelope — both Gaussian and sech² honour this convention
 ({func}`~croak.pulses.gaussian_pulse`, {func}`~croak.pulses.sech_pulse`). The
 delay and wavelength samplings each expose an interlocked **count** and
