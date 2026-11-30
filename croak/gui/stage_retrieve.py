@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import time
+from typing import TYPE_CHECKING
 
 import numpy as np
 from PySide6.QtCore import QTimer
@@ -21,7 +22,6 @@ from PySide6.QtWidgets import (
 
 from .. import crystals, materials, plotting, smearing
 from ..constants import C
-from ..geometry import TwoBeamGeometry
 from ..plotting.screen import convergence_view
 from ..processing import (
     ProcessedResult,
@@ -49,6 +49,9 @@ from .retrieval_views import RetrievalPanels
 from .view_panel import ViewPanel
 from .widgets import SciSpinBox
 from .worker import RetrievalWorker
+
+if TYPE_CHECKING:
+    from ..preprocess import TraceData
 
 #: The height of the numbers and convergence strip under the plots (logical px).
 _STRIP_HEIGHT = 150
@@ -449,6 +452,9 @@ class StageRetrieve(RunControls, Stage):
         self._worker = None
         self._base_result = None  # unfiltered retrieval, for post-filter toggles
         self._elapsed = None  # wall-clock time of the last retrieval (s)
+        # The interaction of the last trace shown, to tell when the trace changes
+        # kind (_switch_off_carried_models); none yet.
+        self._shown_interaction: str | None = None
         # Last regularisation weights used with each solver family, so switching
         # solver to compare and back does not throw away hand-tuned values. The
         # families are kept apart because the same number does not mean the same
@@ -1246,13 +1252,36 @@ class StageRetrieve(RunControls, Stage):
             self._refresh_crystal()
 
     def _switch_off_carried_models(self, shg: bool) -> None:
-        """Switch off a PG/SD model left on for SHG data, and say so."""
-        if shg and self.state.retrieve.focal:
-            # left on from PG/SD data, it would fail the run and its box is
-            # hidden: switch it off, and say so
+        """Switch off a model set up for the other kind of trace, and say so.
+
+        The focal mixture is PG/SD's: left on for SHG data it would fail the
+        run, and its box is hidden. The smearing switch is shared, but PG/SD
+        build the kernel from the mask and SHG from the beams, so a switch
+        carried from one kind of trace to the other would model a blur from
+        settings the user never entered for it: it is switched off when the
+        trace changes kind (with no trace, the PG/SD group is the one shown).
+        """
+        td = self.state.tracedata
+        if td is None:
+            return  # keep the last trace's kind until the next one arrives
+        was_shg = self._shown_interaction == "shg"
+        self._shown_interaction = td.interaction
+        p = self.state.retrieve
+        if shg and p.focal:
             self.focal_check.setChecked(False)
             self.set_status(
                 "The focal mixture is for PG/SD; switched off for this SHG trace.",
+                "warn",
+            )
+        if p.smearing and shg != was_shg:
+            self._on_smearing_changed(False)
+            self.set_status(
+                "The smearing was set up for SHG's beams; switched off for this "
+                "PG/SD trace (set the mask under Geometrical smearing)."
+                if was_shg
+                else "The smearing was set up for a PG/SD mask; switched off for "
+                "this SHG trace (tick Model the delay smearing under Beam "
+                "geometry to model the two beams' blur).",
                 "warn",
             )
 
@@ -1262,7 +1291,8 @@ class StageRetrieve(RunControls, Stage):
         Only while the crystal groups are shown (SHG data); showing them refreshes
         them.
         """
-        if not self._is_shg():
+        td = self.state.tracedata
+        if td is None or td.interaction != "shg":
             return
         p = self.state.retrieve
         tilt_mode = p.angle_mode == "tilt"
@@ -1274,10 +1304,10 @@ class StageRetrieve(RunControls, Stage):
             crossing and p.polarization == "perpendicular"
         )
         self._update_solver_caps()  # the smearing controls depend on the beams
-        self.geometry_readout.setText(self._geometry_summary())
+        self.geometry_readout.setText(self._geometry_summary(td))
         self.crystal_readout.setText(self._crystal_summary())
 
-    def _geometry_summary(self) -> str:
+    def _geometry_summary(self, td: TraceData) -> str:
         """Describe the beams' crossing and delay smearing, or why there are none."""
         try:
             geometry = beam_geometry(self.state.retrieve)
@@ -1286,13 +1316,12 @@ class StageRetrieve(RunControls, Stage):
         if geometry is None:
             return "Collinear beams: no delay smearing"
         # the same kernel the run builds (session.pipeline.smearing_kernel)
-        kernel = smearing.shg_two_beam_kernel(
-            geometry, pulse_wavelength(self.state.tracedata)
-        )
+        kernel = smearing.shg_two_beam_kernel(geometry, pulse_wavelength(td))
+        alpha = math.degrees(geometry.crossing_half_angle)
         return (
-            f"Crossing half-angle α = {math.degrees(geometry.crossing_half_angle):.3f}°\n"
+            f"Crossing half-angle α = {alpha:.3f}°\n"
             f"Delay smearing σ = {kernel.sigma_delta * 1e15:.2f} fs rms "
-            f"({2.3548 * kernel.sigma_delta * 1e15:.2f} fs FWHM)"
+            f"({kernel.delay_fwhm * 1e15:.2f} fs FWHM)"
         )
 
     def _crystal_summary(self) -> str:

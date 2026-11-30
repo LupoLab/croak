@@ -705,13 +705,12 @@ def test_stage_retrieve_shg_smearing_lives_in_beam_geometry(stage):
     assert not stage.smear_box.isHidden()
 
 
-def test_stage_retrieve_smearing_switch_follows_the_mask_group(stage):
-    stage.state.tracedata = SimpleNamespace(interaction="pg", omega0_pulse=2.35e15)
-    stage.on_enter()
-    stage.smearing_check.setChecked(True)
+def test_stage_retrieve_smearing_switch_is_one_setting_for_both_groups(stage):
     stage.state.retrieve.beam_diameter_mm = 4.0
     _shg_trace(stage)
-    assert stage.shg_smearing_check.isChecked()
+    stage.shg_smearing_check.setChecked(True)
+    # the mask group's box, hidden for SHG, shows the same switch
+    assert stage.smearing_check.isChecked()
     assert stage.beam_diameter_spin.value() == 4.0
 
 
@@ -749,3 +748,38 @@ def test_stage_retrieve_switches_off_a_focal_mixture_left_from_pg_data(stage):
     assert stage.state.retrieve.focal is False
     assert not stage.focal_check.isChecked()
     assert any("focal mixture is for PG/SD" in text for text in stage.said)
+
+
+def test_stage_retrieve_switches_off_smearing_when_the_trace_changes_kind(stage):
+    # The review of #38 (decision 3): a PG/SD smearing switch carried over to SHG
+    # data became a blur from beam settings never entered, so it is switched off
+    # and said, as the focal mixture is; and the same the other way.
+    stage.state.tracedata = SimpleNamespace(interaction="pg", omega0_pulse=2.35e15)
+    stage.on_enter()
+    stage.smearing_check.setChecked(True)
+    _shg_trace(stage)
+    assert stage.state.retrieve.smearing is False
+    assert not stage.smearing_check.isChecked()
+    assert not stage.shg_smearing_check.isChecked()
+    assert "set up for a PG/SD mask; switched off" in stage.said[-1]
+    # ticked again for the SHG trace, it stays on while the trace stays SHG
+    stage.shg_smearing_check.setChecked(True)
+    stage.on_enter()
+    assert stage.state.retrieve.smearing is True
+    stage.state.tracedata = SimpleNamespace(interaction="sd", omega0_pulse=2.35e15)
+    stage.on_enter()
+    assert stage.state.retrieve.smearing is False
+    assert "set up for SHG's beams; switched off" in stage.said[-1]
+
+
+def test_stage_retrieve_keeps_smearing_set_before_the_first_pg_trace(stage):
+    # with no trace the PG/SD group is the one shown, so its switch is PG/SD's
+    stage.smearing_check.setChecked(True)
+    stage.state.tracedata = SimpleNamespace(interaction="pg", omega0_pulse=2.35e15)
+    stage.on_enter()
+    assert stage.state.retrieve.smearing is True
+    stage.state.tracedata = None  # a trace cleared keeps the last one's kind
+    stage.on_enter()
+    stage.state.tracedata = SimpleNamespace(interaction="pg", omega0_pulse=2.35e15)
+    stage.on_enter()
+    assert stage.state.retrieve.smearing is True
