@@ -104,7 +104,7 @@ step in the Retrieve stage.
 
 The two crossing beams' relative delay varies across the focus, which blurs the
 trace along delay. For few-cycle pulses this matters: beams of 20 µm waist crossing
-at a half-angle of 2.9° blur the delay by 2.4 fs rms (5.5 fs FWHM), against a 6 fs
+at a half-angle of 2.9° blur the delay by 2.4 fs rms (5.6 fs FWHM), against a 6 fs
 pulse. Give the beams their diameter and pass the two-beam kernel built from the
 same geometry ([two-beam SHG smearing](geometric_smearing.md#two-beam-shg)):
 
