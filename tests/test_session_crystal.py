@@ -469,3 +469,40 @@ def test_collinear_shg_with_a_smearing_fit_does_not_fit_a_missing_kernel(monkeyp
     assert captured["fit_smearing"] is False and captured["fit_smearing_split"] is False
     for kwargs in (bootstrap_solver_kwargs(p, td), covariance_kwargs(p, td)):
         assert kwargs["fit_smearing"] is False
+
+
+def test_retrieval_and_uncertainty_use_one_shg_kernel_whatever_the_frame(monkeypatch):
+    # The review of #38: run_retrieval built the kernel after the spectrum frame
+    # reweighted the spectrum, which moves its centroid and so the kernel's
+    # wavelength, while the uncertainty and the GUI took the trace as measured.
+    from croak.session.pipeline import smearing_kernel
+
+    captured: dict = {}
+
+    def _fake(td, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(spectrum=np.ones(64))
+
+    def _frame(p, td):
+        # the frame's effect that matters here: a spectrum weighted to the red
+        omega_abs = td.grid.omega + td.omega0_pulse
+        return SimpleNamespace(**{**td.__dict__, "Iomega": W0 / omega_abs})
+
+    monkeypatch.setattr(session_pipeline, "retrieve_from_tracedata", _fake)
+    monkeypatch.setattr(session_pipeline, "apply_spectrum_frame", _frame)
+    p = RetrieveParams(
+        solver="lbfgs-ad",
+        smearing=True,
+        beam_separation_mm=10.0,
+        spectrum_frame_p=1.0,
+    )
+    td = _td()
+    td.Iomega = np.ones(64)
+    session_pipeline.run_retrieval(p, td)
+    kernel = smearing_kernel(p, td)
+    assert kernel is not None
+    assert captured["smearing"] == kernel
+    assert bootstrap_solver_kwargs(p, td)["smearing"] == kernel
+    assert covariance_kwargs(p, td)["smearing"] == kernel
+    # and the framed spectrum would have given another width
+    assert smearing_kernel(p, _frame(p, td)) != kernel

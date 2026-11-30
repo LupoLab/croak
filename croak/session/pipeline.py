@@ -795,7 +795,9 @@ def smearing_kernel(p: RetrieveParams, td: TraceData) -> SmearingKernel | None:
     (:func:`~croak.smearing.shg_two_beam_kernel`) from :func:`beam_geometry`, the
     same beams the crystal uses, at :func:`pulse_wavelength`, without the fixed
     multiplier ``smear_scale`` (which the mask geometry needs); collinear beams
-    give ``None``.
+    give ``None``. ``td`` is the trace as preprocessed, before
+    :func:`apply_spectrum_frame`: the retrieval, the uncertainty and the GUI all
+    build the kernel from it, so that they model the same blur.
     """
     if not p.smearing:
         return None
@@ -1355,9 +1357,12 @@ def run_retrieval(
     _check_medium_settings(p, td, medium)
     if focal is None:
         focal = focal_mixture_from_params(p, td, scan_path, scan_window)
+    # The kernel from the trace as measured, before the spectrum frame reweights
+    # its spectrum: the uncertainty (bootstrap_solver_kwargs, covariance_kwargs)
+    # and the GUI read-out take that trace too, so all of them model one blur.
+    kernel = smearing_kernel(p, td)
     td = apply_spectrum_frame(p, td)
     thickness, tau0, smear_scale, smear_delta = extra_param_centres(p, extras_seed)
-    kernel = smearing_kernel(p, td)
     result = retrieve_from_tracedata(
         td,
         algorithm=p.solver,
