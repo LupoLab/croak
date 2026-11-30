@@ -21,6 +21,7 @@ from croak.forward import ForwardModel
 from croak.forward_jax import make_param_trace_fn
 from croak.geometry import TwoBeamGeometry
 from croak.grid import Grid
+from croak.interactions import INTERACTIONS, Interaction
 from croak.pulses import gaussian_pulse
 from croak.smearing import SmearingKernel, check_kernel, shg_two_beam_kernel
 
@@ -84,6 +85,33 @@ def test_check_kernel_refuses_a_shape_parameter_for_shg_only():
         check_kernel("shg", shaped)
     check_kernel("pg", shaped)
     check_kernel("shg", shg_two_beam_kernel(GEOMETRY, 800e-9))
+
+
+class _ThirdHarmonic(Interaction):
+    """A user-defined interaction, as docs/developer_guide/extending.md describes."""
+
+    name = "thg"
+
+    def signal(self, test, gate):
+        return test**2 * gate
+
+    def signal_adjoint(self, test, gate, s_bar):
+        return 2.0 * np.conj(test * gate) * s_bar, np.conj(test**2) * s_bar
+
+
+def test_check_kernel_refuses_an_interaction_without_a_smearing_form(monkeypatch):
+    # the review of #38: a custom interaction got past the check and failed later,
+    # with NotImplementedError in NumPy and KeyError in JAX
+    kernel = SmearingKernel(sigma_p=0.0, sigma_delta=0.3e-15, npoints=1)
+    match = "not modelled for the 'thg' interaction"
+    with pytest.raises(ValueError, match=match):
+        check_kernel(_ThirdHarmonic(), kernel)
+    with pytest.raises(ValueError, match=match):
+        ForwardModel(GRID.omega, DELAYS, _ThirdHarmonic(), smearing=kernel)
+    # the JAX builder takes a registered name
+    monkeypatch.setitem(INTERACTIONS, "thg", _ThirdHarmonic())
+    with pytest.raises(ValueError, match=match):
+        make_param_trace_fn(GRID.omega, DELAYS, "thg", smearing=kernel)
 
 
 def _brute_force(model_kw, ew, sigma):

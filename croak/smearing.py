@@ -601,8 +601,13 @@ def square_boxcars_kernel(
 def check_kernel(interaction: str | Interaction, kernel: SmearingKernel) -> None:
     """Check that a smearing kernel has a meaning for the interaction.
 
-    PG and SD take any kernel. SHG has two beams, so only the delay offset
-    survives: its kernel must have ``sigma_p = 0`` (:func:`shg_two_beam_kernel`).
+    Smearing is modelled for three interactions. PG and SD have a three-arm form
+    (:meth:`~croak.interactions.Interaction.smeared_signal`) and take any kernel.
+    SHG has two beams, so only the delay offset survives: its kernel must have
+    ``sigma_p = 0`` (:func:`shg_two_beam_kernel`). Any other interaction,
+    including a user-defined :class:`~croak.interactions.Interaction`, has no
+    smearing form in the forward models and is refused here, before either
+    model fails on it less clearly.
 
     Parameters
     ----------
@@ -614,9 +619,17 @@ def check_kernel(interaction: str | Interaction, kernel: SmearingKernel) -> None
     Raises
     ------
     ValueError
-        If ``interaction`` is SHG and ``kernel.sigma_p`` is not zero.
+        If ``interaction`` is not PG, SD or SHG, or is SHG and ``kernel.sigma_p``
+        is not zero.
     """
-    if get_interaction(interaction).name == "shg" and kernel.sigma_p != 0.0:
+    name = get_interaction(interaction).name
+    if name not in ("pg", "sd", "shg"):
+        raise ValueError(
+            f"geometrical smearing is not modelled for the {name!r} interaction: "
+            "only PG (TG) and SD, with their three-arm form, and SHG, with two "
+            "beams (shg_two_beam_kernel), have one"
+        )
+    if name == "shg" and kernel.sigma_p != 0.0:
         raise ValueError(
             "an SHG trace has two beams, so its smearing is a pure delay blur with "
             f"no shape parameter; got sigma_p={kernel.sigma_p!r}. Build the kernel "
