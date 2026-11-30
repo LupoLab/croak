@@ -33,6 +33,7 @@ from .state import WizardState
 
 __all__ = [
     "CRYSTAL_HELP",
+    "NO_CARRIER",
     "CrystalPanel",
     "crystal_summary",
     "geometry_summary",
@@ -73,7 +74,7 @@ CRYSTAL_HELP: HelpSections = [
             (
                 "Thickness (µm)",
                 "Crystal thickness along its face normal. The depth nodes are the "
-                "number the phase mismatch needs (croak.crystals.depth_points; "
+                "number the phase mismatch needs (CrystalSetup.depth_points; "
                 "read-out below, once the trace is prepared).",
             ),
             (
@@ -146,27 +147,38 @@ def _label(labels: dict[str, str], value: str) -> str:
     return next((k for k, v in labels.items() if v == value), value)
 
 
-def readout_carrier(state: WizardState) -> tuple[float, str]:
+def readout_carrier(state: WizardState) -> tuple[float, str] | None:
     """Return the carrier (rad/s) the read-outs are evaluated at, and its source.
 
     The prepared trace's carrier once there is one; before that, the carrier the
     retrieval grid will have (:func:`~croak.session.pipeline.pulse_carrier`) once
-    a trace is loaded; and before any data, the phase-matched wavelength.
+    a trace is loaded; and before any data, the phase-matched wavelength. In
+    tilt mode the phase-matched wavelength is not used, so before any data there
+    is no carrier: ``None``.
     """
     if state.tracedata is not None:
         return state.tracedata.omega0_pulse, "the prepared trace's carrier"
     if state.load_data is not None:
         return pulse_carrier(state.preproc), "the centre of the Prepare band"
+    if state.retrieve.angle_mode == "tilt":
+        return None
     wavelength = state.retrieve.phase_match_nm * 1e-9
     return 2.0 * math.pi * C / wavelength, "the phase-matched wavelength"
 
 
-def crystal_summary(p: RetrieveParams, td, omega0: float) -> str:
+#: The crystal read-out before any data in tilt mode, which has no carrier.
+NO_CARRIER = "The internal angle and path need a trace's carrier: load the data."
+
+
+def crystal_summary(p: RetrieveParams, td, omega0: float | None) -> str:
     """Describe the crystal the settings give at ``omega0``, or why they give none.
 
     ``td`` is the prepared trace (:class:`~croak.preprocess.TraceData`), whose grid
-    sets the depth nodes; ``None`` before Prepare.
+    sets the depth nodes; ``None`` before Prepare. ``omega0`` is ``None`` when
+    there is no carrier yet (:func:`readout_carrier`).
     """
+    if omega0 is None:
+        return NO_CARRIER
     try:
         setup = crystal_setup(p)
         thickness = p.thickness_um * 1e-6
@@ -184,31 +196,49 @@ def crystal_summary(p: RetrieveParams, td, omega0: float) -> str:
     return "\n".join(lines)
 
 
-def geometry_summary(p: RetrieveParams, wavelength: float) -> str:
-    """Describe the beams' crossing and their delay smearing at ``wavelength`` (m)."""
-    geometry = beam_geometry(p)
+def geometry_summary(p: RetrieveParams, wavelength: float | None) -> str:
+    """Describe the beams' crossing and their delay smearing at ``wavelength`` (m).
+
+    ``wavelength`` is ``None`` when there is no carrier yet
+    (:func:`readout_carrier`): the crossing angle is shown without the smearing.
+    """
+    try:
+        geometry = beam_geometry(p)
+    except ValueError as err:
+        return f"No valid geometry: {err}"
     if geometry is None:
         return "Collinear beams: no delay smearing"
-    alpha = math.degrees(geometry.crossing_half_angle)
-    sigma = smearing.shg_two_beam_kernel(geometry, wavelength).sigma_delta
+    alpha = f"Crossing half-angle α = {math.degrees(geometry.crossing_half_angle):.3f}°"
+    if wavelength is None:
+        return f"{alpha}\nDelay smearing: once a trace is loaded"
+    # the same kernel the run builds (session.pipeline.smearing_kernel)
+    kernel = smearing.shg_two_beam_kernel(geometry, wavelength)
     return (
-        f"Crossing half-angle α = {alpha:.3f}°\n"
-        f"Delay smearing σ = {sigma * 1e15:.2f} fs rms "
-        f"({2.3548 * sigma * 1e15:.2f} fs FWHM)"
+        f"{alpha}\n"
+        f"Delay smearing σ = {kernel.sigma_delta * 1e15:.2f} fs rms "
+        f"({kernel.delay_fwhm * 1e15:.2f} fs FWHM)"
     )
 
 
-def _wavelength(state: WizardState, omega0: float) -> float:
+def _wavelength(state: WizardState, omega0: float | None) -> float | None:
     """The pulse wavelength (m): the prepared spectrum's centroid, else the carrier."""
     if state.tracedata is not None:
         return pulse_wavelength(state.tracedata)
+    if omega0 is None:
+        return None
     return 2.0 * math.pi * C / omega0
+
+
+def _carrier_and_source(state: WizardState) -> tuple[float | None, str]:
+    """:func:`readout_carrier`, with ``None`` and no source when there is none."""
+    carrier = readout_carrier(state)
+    return carrier if carrier is not None else (None, "")
 
 
 def retrieve_summary(state: WizardState) -> str:
     """Summarise the crystal and the beams for the Retrieve stage, read-only."""
     p = state.retrieve
-    omega0, _ = readout_carrier(state)
+    omega0, _ = _carrier_and_source(state)
     if p.dispersive:
         crystal = (
             f"{p.crystal}, {p.thickness_um:g} µm, cut {p.cut_angle_deg:g}°\n"
@@ -396,11 +426,11 @@ class CrystalPanel(QWidget):
         self.delayed_beam_combo.setEnabled(
             crossing and p.polarization == "perpendicular"
         )
-        omega0, source = readout_carrier(self.state)
-        at = f"at {2.0 * math.pi * C / omega0 * 1e9:.0f} nm ({source})"
-        self.crystal_readout.setText(
-            f"{crystal_summary(p, self.state.tracedata, omega0)}\n{at}"
-        )
+        omega0, source = _carrier_and_source(self.state)
+        summary = crystal_summary(p, self.state.tracedata, omega0)
+        if omega0 is not None:
+            summary += f"\nat {2.0 * math.pi * C / omega0 * 1e9:.0f} nm ({source})"
+        self.crystal_readout.setText(summary)
         self.geometry_readout.setText(
             geometry_summary(p, _wavelength(self.state, omega0))
         )

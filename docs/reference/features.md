@@ -103,8 +103,9 @@ Further reading: [Gradients](../explanation/gradients.md).
   gate-splitting parameter that changes the signal shape, and a delay offset that
   is a pure convolution along τ. {func}`~croak.smearing.square_boxcars_kernel`
   builds the kernel for a folded square BOXCARS mask,
-  {func}`~croak.smearing.kernel_from_arms` for an arbitrary three-arm layout.
-  `fit_smearing=True` fits its magnitude from the data on supported solvers.
+  {func}`~croak.smearing.kernel_from_arms` for an arbitrary three-arm layout,
+  and {func}`~croak.smearing.shg_two_beam_kernel` the delay-only kernel of a
+  two-beam SHG FROG, with or without a crystal. `fit_smearing=True` fits its magnitude from the data on supported solvers.
 - **Chromatic focal fields and collection** — an explicit focal mixture retains
   the frequency dependence of local beamlet fields. The collection model adds
   their complex signal fields through a finite aperture before squaring. Optional

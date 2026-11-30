@@ -244,7 +244,7 @@ raise.
 
 | Option | Solvers | Requirements |
 |---|---|---|
-| `smearing` | `warm-lbfgs`, `lbfgs-ad`, `lm`, `lm-optx`, `lbfgs-optx`, `cma-es` | PG (TG) or SD; uniform delay axis |
+| `smearing` | `warm-lbfgs`, `lbfgs-ad`, `lm`, `lm-optx`, `lbfgs-optx`, `cma-es` | PG (TG) or SD; or SHG with a two-beam kernel (`sigma_p = 0`); uniform delay axis |
 | `fit_smearing` | `warm-lbfgs`, `lbfgs-ad`, `lm`, `lm-optx`, `cma-es` | a `smearing` kernel |
 | `fit_smearing_split` | `warm-lbfgs`, `lbfgs-ad`, `lm`, `lm-optx`, `cma-es` | `fit_smearing`; a kernel with a shape channel |
 
@@ -257,19 +257,24 @@ raises rather than silently dropping the kernel.
 
 An SHG FROG has two beams, not three, so the arrival times leave only the
 relative delay $\delta$ and no shape parameter $p$: the measured trace is the
-unsmeared one convolved along delay. For Gaussian beams of 1/e² diameter $D$ at a
-focusing optic of focal length $f$, separated by $d$, each focuses to the waist
-$w_0 = 2\lambda f/(\pi D)$; across the crossing plane each beam's intensity is
-$e^{-2x^2\cos^2\alpha/w_0^2}$, the signal from position $x$ is weighted by their
-product, and it sees the relative delay $2x\sin\alpha/c$ with
-$\tan\alpha = d/(2f)$ (Taft et al., IEEE J. Select. Topics Quantum Electron. 2,
-575 (1996), Eq. 7). So
+unsmeared one convolved along delay, the picture of Taft et al. (IEEE J. Select.
+Topics Quantum Electron. 2, 575 (1996), Eq. 7). For Gaussian beams of 1/e²
+diameter $D$ at a focusing optic of focal length $f$, separated by $d$, each
+focuses to the waist $w_0 = 2\lambda f/(\pi D)$. Across the crossing plane each
+beam's intensity is $e^{-2x^2\cos^2\alpha/w_0^2}$, the second harmonic from
+position $x$ is weighted by their product $I_1 I_2$, and it sees the relative
+delay $2x\sin\alpha/c$, with $\tan\alpha = d/(2f)$. So
 
 $$\sigma_\delta = \frac{w_0\tan\alpha}{\sqrt2\,c} = \frac{\lambda d}{\sqrt2\,\pi D c},$$
 
-0.60 fs rms for beams separated by their diameter at 800 nm, whatever the focal
-length. {func}`~croak.smearing.shg_two_beam_kernel` builds this kernel from the same
-{class}`~croak.geometry.TwoBeamGeometry` that gives a crystal its crossing angle:
+0.60 fs rms for beams separated by their diameter at 800 nm, independent of the
+focal length to paraxial order. With $\alpha$ the external half-angle, $c$ the
+vacuum speed of light and $w_0$ the waist in air this is exact for a crystal face
+normal to the bisector, not a small-angle limit: the footprint and the
+arrival-time gradient are set in air, and inside the crystal the two beams'
+paths are mirror images. {func}`~croak.smearing.shg_two_beam_kernel` derives it
+and builds the kernel from the same {class}`~croak.geometry.TwoBeamGeometry` that
+gives a crystal its crossing angle:
 
 ```python
 from croak.geometry import TwoBeamGeometry
@@ -282,21 +287,43 @@ res = croak.retrieve(trace, g.omega, delays, "shg", algorithm="lbfgs-ad",
                      smearing=kernel)
 ```
 
-It works with or without a crystal ([SHG with a thick crystal](shg_crystal.md)).
-The solver support is as above. The kernel has no shape channel, so a split fit
-(`fit_smearing_split`) is refused; `fit_smearing` scales its one width, but how
-well an SHG trace determines that width has not been established, so prefer the
-width from the measured geometry and treat a fitted one with care. A kernel with a shape parameter is refused for SHG
-({func}`~croak.smearing.check_kernel`). The width scales with the wavelength, so
-take it at the pulse's centroid; a session does
-({func}`~croak.session.pipeline.pulse_wavelength`), and does not apply the mask
-geometry's fixed multiplier `smear_scale`. It assumes Gaussian beams collimated
-at the optic, a crystal thin against the Rayleigh range and full collection of
-the signal beam, which a thick crystal's angular acceptance or an aperture breaks.
-Baltuška et al. (IEEE J. Quantum Electron. 35, 459 (1999), Eqs. 28-29) give
-$\lambda/(2\pi c) \approx 0.4$ fs for the same layout, as the broadening of the
-pulse duration inferred from the trace; that is $\sigma_\delta/\sqrt2$, the same
-result when durations are rms widths and diameters 1/e² ones.
+It works with or without a crystal ([SHG with a thick crystal](shg_crystal.md)),
+with the solvers in the table above. A kernel with a shape parameter is refused
+for SHG ({func}`~croak.smearing.check_kernel`). The width scales with the
+wavelength, so take it at the pulse's centroid; a session does, from the trace
+as measured ({func}`~croak.session.pipeline.pulse_wavelength`), and does not
+apply the mask geometry's fixed multiplier `smear_scale`.
+
+**Fitting the width.** The kernel has no shape channel, so a split fit
+(`fit_smearing_split`) is refused; `fit_smearing` scales its one width, but the
+width is not always identifiable from the trace. For a linearly chirped Gaussian
+pulse Taft et al. show (after their Eq. 7) that the smeared SHG trace is exactly
+the trace of a longer pulse, so no fit can separate the smearing from the pulse.
+Noise-free `lbfgs-ad` runs reported in the review of this feature agree: with
+20 fs³ of third-order dispersion the fitted scale came back as 1.00001 from
+starts of 0.7 and 1.3, but with 20 fs² of GDD alone starts of 0.7, 1.0 and 1.3
+returned 1.00, 1.22 and 0.0, and from the 0.0 result `parameter_covariance`
+raised. Prefer the width from the measured geometry, and treat a fitted one with
+care, above all for a pulse close to a linearly chirped Gaussian.
+
+**Validity.** The kernel assumes Gaussian beams collimated at the optic; beams
+that do not diverge appreciably through the crystal (a crystal thin against the
+Rayleigh range), so that every depth sees the same delay spread; in the
+crystal's principal plane, spatial walk-off small against the waist,
+$\rho L \ll w_0$ (about 6.8 µm against 20 µm for 100 µm of BBO); and full
+collection of the signal beam, which a thick crystal's angular acceptance or an
+aperture breaks.
+
+**Other widths in the literature.** Taft et al. weight $x$ by a single Gaussian
+of FWHM $d$, "the beam diameter", and give the broadening
+$\delta t = \sqrt2\,(d/c)\tan(\theta/2)$ (their Eq. 9) with the angle and speed
+in the medium. That agrees with $\sigma_\delta$ when $d$ is the FWHM of the
+product $I_1 I_2$; read as each beam's FWHM it gives an rms width $\sqrt2$
+larger. Baltuška et al. (IEEE J. Quantum Electron. 35, 459 (1999), Eqs. 28-29)
+give $\lambda/(2\pi c) \approx 0.4$ fs for beams separated by their diameter, as
+the broadening of the inferred pulse duration. That is consistent with
+$\sigma_\delta/\sqrt2$ when durations are rms widths and their focal "beam
+diameter" $f\lambda/(\pi d)$ is read as $w_0/2$.
 
 ## In the GUI
 

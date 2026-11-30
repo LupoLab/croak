@@ -351,6 +351,9 @@ class StageRetrieve(RunControls, Stage):
         self._worker = None
         self._base_result = None  # unfiltered retrieval, for post-filter toggles
         self._elapsed = None  # wall-clock time of the last retrieval (s)
+        # The interaction of the last trace shown, to tell when the trace changes
+        # kind (_switch_off_carried_models); none yet.
+        self._shown_interaction: str | None = None
         # Last regularisation weights used with each solver family, so switching
         # solver to compare and back does not throw away hand-tuned values. The
         # families are kept apart because the same number does not mean the same
@@ -1015,21 +1018,49 @@ class StageRetrieve(RunControls, Stage):
             checkbox.setChecked(flag)
             checkbox.blockSignals(False)
         shg = self._is_shg()
-        self.disp_box.setVisible(not shg)
-        self.smear_box.setVisible(not shg)  # SHG's smearing is in the SHG group
-        self.focal_box.setVisible(not shg)  # the focal mixture is PG/SD's
+        # set_applicable, so that a search in the form does not bring them back
+        self.disp_box.set_applicable(not shg)
+        self.smear_box.set_applicable(not shg)  # SHG's smearing is in the SHG group
+        self.focal_box.set_applicable(not shg)  # the focal mixture is PG/SD's
+        self.shg_box.set_applicable(shg)
+        self._switch_off_carried_models(shg)
+        if shg:
+            self.shg_summary.setText(retrieve_summary(self.state))
+        self._update_solver_caps()
+
+    def _switch_off_carried_models(self, shg: bool) -> None:
+        """Switch off a model set up for the other kind of trace, and say so.
+
+        The focal mixture is PG/SD's: left on for SHG data it would fail the
+        run, and its box is hidden. The smearing switch is shared, but PG/SD
+        build the kernel from the mask and SHG from the beams, so a switch
+        carried from one kind of trace to the other would model a blur from
+        settings the user never entered for it: it is switched off when the
+        trace changes kind (with no trace, the PG/SD group is the one shown).
+        """
+        td = self.state.tracedata
+        if td is None:
+            return  # keep the last trace's kind until the next one arrives
+        was_shg = self._shown_interaction == "shg"
+        self._shown_interaction = td.interaction
+        p = self.state.retrieve
         if shg and p.focal:
-            # left on from PG/SD data, it would fail the run and its box is
-            # hidden: switch it off, and say so
             self.focal_check.setChecked(False)
             self.set_status(
                 "The focal mixture is for PG/SD; switched off for this SHG trace.",
                 "warn",
             )
-        self.shg_box.setVisible(shg)
-        if shg:
-            self.shg_summary.setText(retrieve_summary(self.state))
-        self._update_solver_caps()
+        if p.smearing and shg != was_shg:
+            self._on_smearing_changed(False)
+            self.set_status(
+                "The smearing was set up for SHG's beams; switched off for this "
+                "PG/SD trace (set the mask under Geometrical smearing)."
+                if was_shg
+                else "The smearing was set up for a PG/SD mask; switched off for "
+                "this SHG trace (tick Model the delay smearing under Crystal "
+                "and beams to model the two beams' blur).",
+                "warn",
+            )
 
     def _on_dispersive_changed(self, value):
         # Thickness fitting is only available with dispersive propagation, so
@@ -1331,9 +1362,14 @@ class StageRetrieve(RunControls, Stage):
         has_fit_tau0 = "fit_tau0" in params
         has_fit_smearing = "fit_smearing" in params
         self.extra_box.setEnabled(has_fit_thickness or has_fit_tau0 or has_fit_smearing)
-        # A crystal's thickness is not fitted yet (issue #26).
+        # A crystal's thickness is not fitted yet (issue #26). Untick the box
+        # rather than leave it greyed and ticked: the session would warn that the
+        # ticked fit is not applied.
+        crystal = self._is_shg() and self.state.retrieve.dispersive
+        if crystal:
+            self.fit_thickness_check.setChecked(False)
         self.fit_thickness_check.setEnabled(
-            has_fit_thickness and self.state.retrieve.dispersive and not self._is_shg()
+            has_fit_thickness and self.state.retrieve.dispersive and not crystal
         )
         self.fit_tau0_check.setEnabled(has_fit_tau0)
         # the width needs a kernel: for SHG, crossing beams

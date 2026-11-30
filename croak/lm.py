@@ -43,9 +43,9 @@ from scipy.optimize import least_squares
 
 from . import metrics_jax as mj
 from ._jax_pulse import ExtraParamSpec, augment, ls_parameterisation
-from .crystals import CrystalSetup
 from .focal import FocalMixture
 from .forward_jax import make_param_trace_fn
+from .medium import MediumLike
 from .result import RetrievalResult
 from .smearing import SmearingKernel, check_split_fit
 from .solver import (
@@ -75,10 +75,10 @@ class LM(Retriever):
     material, thickness, npoints, omega0, quadrature
         Dispersive-slab parameters; see :class:`croak.forward.ForwardModel`.
     smearing : SmearingKernel or None, optional
-        Geometric time-smearing kernel of a non-collinear BOXCARS geometry
-        (default ``None`` = off): a BOXCARS kernel for PG (TG) and SD, or the
-        two-beam kernel for SHG. See :mod:`croak.smearing`
-        and :doc:`/howto/geometric_smearing`.
+        Geometric time-smearing kernel of a non-collinear geometry (default
+        ``None`` = off): a BOXCARS kernel for PG (TG) and SD, or the two-beam
+        kernel for SHG (:func:`~croak.smearing.shg_two_beam_kernel`). See
+        :mod:`croak.smearing` and :doc:`/howto/geometric_smearing`.
     focal : FocalMixture or None, optional
         Chromatic focal mixture (:mod:`croak.focal`) in place of ``smearing``:
         the focal average is carried explicitly, each node applying its own
@@ -175,7 +175,7 @@ class LM(Retriever):
         *,
         maxiters: int = 300,
         method: str = "trf",
-        material: str | CrystalSetup | None = None,
+        material: MediumLike = None,
         thickness: float = 0.0,
         npoints: int = 20,
         omega0: float = 0.0,

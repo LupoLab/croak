@@ -109,8 +109,10 @@ trace = croak.maketrace(g.omega, delays, ew, "pg",
 ```
 
 A material slab like this serves **PG** and **SD**, whose signal stays at the
-fundamental. SHG needs a crystal, described next; an isotropic slab with SHG
-raises a `ValueError`. See [Interactions](interactions.md).
+fundamental. The name stands for the medium {class}`~croak.medium.IsotropicSlab`
+(`material="SiO2"` and `material=IsotropicSlab("SiO2")` are the same model; see
+[the medium](#the-medium) below). SHG needs a crystal, described next; an
+isotropic slab with SHG raises a `ValueError`. See [Interactions](interactions.md).
 
 ## SHG in a Type I crystal
 
@@ -129,8 +131,20 @@ with $k_z(\omega) = \sqrt{k_o(\omega)^2 - (\omega\sin\alpha/c)^2}$, the ordinary
 wavevector along the bisector of two beams crossing at the external half-angle
 $\alpha$, and $k_s(\omega) = \omega\, n_e(\theta,\omega)/c$, the extraordinary
 wavevector at the internal angle $\theta$ to the optic axis. In
-{eq}`dispersive`, $e^{i\beta z_q}$ becomes $e^{i\beta_\mathrm{in} z_q}$ and
-$e^{i\beta(L-z_q)}$ becomes $a(\Omega)\,e^{i\beta_\mathrm{sig}(L-z_q)}$.
+{eq}`dispersive` the depth runs over the path $P$ through the crystal rather than
+the thickness $L$ (they differ for a tilted plate; see below), so the nodes $z_q$
+lie on $[0, P]$ and:
+
+- $e^{i\beta z_q}$ becomes $e^{i\beta_\mathrm{in} z_q}$, times the arms' drift
+  factor: $e^{i\kappa\Omega(P/2-z_q)}$ on the test arm and its inverse on the gate
+  ($\kappa = 0$ unless the beams cross in the principal plane; see the signal's
+  tilt below);
+- $e^{i\beta(L-z_q)}$ becomes $a(\Omega)\,e^{i\beta_\mathrm{sig}(P-z_q)}$.
+
+The crystal absorbs outside its transparency range
+({class}`~croak.crystals.UniaxialCrystal`): a fundamental frequency there has a
+zero input propagator on both arms, so it generates nothing, and $a$ is zero at
+a signal frequency there.
 
 **Why this gives the phase matching.** Both constants keep their carrier
 wavevectors. A component pair $(\omega_1,\omega_2)$ generated at depth $z$ then
@@ -177,14 +191,16 @@ crossing angle comes from a {class}`~croak.geometry.TwoBeamGeometry` (beam
 separation and focal length), the one place it is set.
 
 **Depth resolution.** Each pair's depth integrand oscillates through
-$\Delta k L$ rad. Gauss–Legendre integrates it to $10^{-6}$ of $L$ with
-$\lceil\lvert\Delta k\rvert L/2\rceil + 3$ nodes; {func}`croak.crystals.depth_points`
+$\Delta k P$ rad. Gauss–Legendre integrates it to $10^{-6}$ of $P$ with
+$\lceil\lvert\Delta k\rvert P/2\rceil + 3$ nodes;
+{meth}`CrystalSetup.depth_points <croak.crystals.CrystalSetup.depth_points>`
 takes the maximum over every pair of grid frequencies within the crystal's
-transparency range, and the models refuse fewer nodes. Crossing in the principal
+transparency range (a pair with an absorbed frequency generates nothing), and the
+models refuse fewer nodes. Crossing in the principal
 plane, $\Delta k$ there includes the arms' drift $\kappa(\omega_1-\omega_2)$ (below).
 It grows with the grid's width: for 100 µm of BBO tuned to 800 nm, about 18 nodes on
 a 560–1440 nm grid and about 46 on a grid twice as wide. The rule is generous at
-large $\lvert\Delta k\rvert L$, where about $0.6\,\lvert\Delta k\rvert L/2$ nodes
+large $\lvert\Delta k\rvert P$, where about $0.6\,\lvert\Delta k\rvert P/2$ nodes
 would do; a tighter rule is tracked in issue #36.
 
 **The signal's tilt, and asymmetric SHG traces.** The signal of a pair
@@ -302,12 +318,39 @@ setup = CrystalSetup(
     polarization="parallel",                     # to the crossing plane
 )
 omega0 = croak.maths.wlfreq(800e-9)
-npoints = croak.crystals.depth_points(setup, g.omega, omega0, 50e-6)
+npoints = setup.depth_points(g.omega, omega0, 50e-6)
 trace = croak.maketrace(g.omega, delays, ew, "shg", material=setup,
                         thickness=50e-6, npoints=npoints, omega0=omega0)
 ```
 
 The retrieved field is the field at the crystal's entrance face.
+
+## The medium
+
+The slab and the crystal play the same role: the nonlinear medium the signal is
+generated in, integrated over its depth. They are one argument, `material`, and
+the forward models ask the medium what they need rather than testing its type.
+{class}`croak.medium.Medium` is that interface:
+
+| Member | What the forward models ask |
+|---|---|
+| {meth}`~croak.medium.Medium.propagation` | the propagation constants, the fundamentals' transmission, the generation prefactor, the path $P$ and the drift rate $\kappa$, as a {class}`~croak.medium.Propagation` |
+| {meth}`~croak.medium.Medium.check` | can it model this interaction at this thickness, node count and quadrature? It raises if not |
+| {meth}`~croak.medium.Medium.depth_points` | the depth nodes the medium itself needs, or `None` to leave them to the caller |
+| {attr}`~croak.medium.Medium.dispersive` | does it disperse at all? |
+
+{class}`~croak.medium.IsotropicSlab` implements it for a named material (or
+`None`, dispersionless): one propagation constant for both fields, refused for SHG
+at a non-zero thickness, and no node count of its own.
+{class}`~croak.crystals.CrystalSetup` implements it for SHG in a Type I crystal:
+refused for PG and SD, it requires at least its own node count. The forward models
+accept a medium, a material name or `None` and convert it once with
+{func}`~croak.medium.as_medium`. The thickness stays a separate argument, because
+it is fitted (the thickness fit, the thickness bootstrap), and a medium is a fixed
+description. The paths built on one shared propagation constant (fitting the
+thickness, the focal mixture, `depth_transverse`) take an
+{class}`~croak.medium.IsotropicSlab` only. To add a medium, see
+[the developer's guide](../developer_guide/extending.md#media).
 
 ## Quadrature convergence
 
@@ -375,7 +418,7 @@ how it is cross-checked against automatic differentiation.
 ## Geometric smearing
 
 The equations above evaluate the polarisation at a *single* transverse point. In a
-non-collinear BOXCARS geometry that is not quite what a spectrometer sees: the
+non-collinear geometry that is not quite what a spectrometer sees. In BOXCARS the
 three input beams arrive at the interaction plane with tilted pulse fronts, so
 their relative arrival times vary linearly across the focal spot, and the detector
 integrates over that spread. {mod}`croak.smearing` puts that instrument response
@@ -403,6 +446,18 @@ translation of the delay axis**, so integrating over it is a convolution along
 $\tau$, applied once to the finished trace. Both are linear in $\mathbf r$, so with
 an isotropic Gaussian focal weight the pair $(p,\delta)$ is jointly Gaussian —
 which is all {class}`~croak.smearing.SmearingKernel` stores.
+
+**Two beams (SHG).** An SHG FROG crosses two beams, not three, so its signal
+$E(t)\,E(t-\tau+\delta)$ has one combination of arrival times, the relative
+delay $\delta$, and no $p$. The smeared trace is then the unsmeared one
+convolved along $\tau$ with the distribution of $\delta$: a
+{class}`~croak.smearing.SmearingKernel` with `sigma_p = 0` and one node, whose
+width {func}`~croak.smearing.shg_two_beam_kernel` derives from the beams'
+diameter, separation and focal length, weighting the focus by the product of the
+two beams' intensities. Each arm keeps its own propagator, so the same
+convolution applies through a crystal ([two-beam SHG](../howto/geometric_smearing.md#two-beam-shg)).
+Any other interaction has no smearing form, and a kernel for it is refused
+({func}`~croak.smearing.check_kernel`).
 
 ### Kernel width from the mask
 

@@ -172,7 +172,7 @@ P^2\operatorname{sinc}^2\!\bigl(q\,P/2\bigr)\,\mathrm d\Omega_1 .
 On croak's grid the same steps hold for a sum over the $N$ delays of one period of
 the time axis, which gives $N$ times the sum over pairs; the model does the depth
 integral by quadrature, accurate to the tolerance of
-{func}`~croak.crystals.depth_points`. {func}`croak.crystals.shg_marginal` evaluates
+{meth}`~croak.crystals.CrystalSetup.depth_points`. {func}`croak.crystals.shg_marginal` evaluates
 the pair sum with the analytic depth integral, and it matches the model's
 delay-summed trace to about $10^{-6}$ of the peak (`tests/test_marginal_crystal.py`).
 

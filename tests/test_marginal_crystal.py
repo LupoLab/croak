@@ -3,8 +3,9 @@
 The reference is the crystal forward model itself: summed over the grid's whole time
 axis (a full period of delays), its trace's frequency marginal is the pair sum of
 :func:`croak.crystals.shg_marginal` exactly (Parseval), up to the depth quadrature
-(:func:`croak.crystals.depth_points`, below 1e-6 of the path per pair) and the pairs
-that alias round the grid, which the linear sum leaves out and the FFT model keeps.
+(:meth:`croak.crystals.CrystalSetup.depth_points`, below 1e-6 of the path per
+pair) and the pairs that alias round the grid, which the linear sum leaves out and
+the FFT model keeps.
 """
 
 from __future__ import annotations
@@ -62,7 +63,7 @@ def _full_period_trace(setup, thickness, ew, g=GRID):
         "shg",
         material=setup,
         thickness=thickness,
-        npoints=crystals.depth_points(setup, g.omega, W0, thickness),
+        npoints=setup.depth_points(g.omega, W0, thickness),
         omega0=W0,
     )
     return model.trace(ew, normalize=False)
@@ -101,7 +102,7 @@ def test_the_principal_plane_drift_changes_the_marginal():
     omega = GRID.omega + W0
     in_plane = _setup(**SETUPS["in-plane"])
     principal = _setup(**SETUPS["principal-toward"])
-    assert crystals.propagation(principal, GRID.omega, W0, 100e-6).arm_shift != 0.0
+    assert principal.propagation(GRID.omega, W0, 100e-6).arm_shift != 0.0
     a = crystals.shg_marginal(omega, spectrum, PhaseMatching(in_plane, 100e-6), W0)
     b = crystals.shg_marginal(omega, spectrum, PhaseMatching(principal, 100e-6), W0)
     assert np.max(np.abs(a - b)) > 1e-4 * a.max()
@@ -113,7 +114,7 @@ def test_zero_thickness_is_the_autoconvolution_times_the_prefactor():
     omega = GRID.omega + W0
     out = crystals.shg_marginal(omega, spectrum, PhaseMatching(setup, 0.0), W0)
     signal = 2.0 * omega[0] + GRID.domega * np.arange(2 * GRID.n - 1)
-    amp = crystals.propagation(setup, signal - 2 * W0, W0, 0.0).sig_amp
+    amp = setup.propagation(signal - 2 * W0, W0, 0.0).sig_amp
     np.testing.assert_allclose(out, amp**2 * np.convolve(spectrum, spectrum))
 
 
@@ -257,7 +258,7 @@ def _measurement():
         "shg",
         material=PIPE_CRYSTAL,
         thickness=PIPE_THICKNESS,
-        npoints=crystals.depth_points(PIPE_CRYSTAL, g.omega, W0, PIPE_THICKNESS),
+        npoints=PIPE_CRYSTAL.depth_points(g.omega, W0, PIPE_THICKNESS),
         omega0=W0,
     )
     trace = model.trace(ew, normalize=False)
@@ -330,8 +331,8 @@ def _retrieve(td, material, thickness):
         algorithm="lbfgs-ad",
         material=material,
         thickness=thickness,
-        npoints=crystals.depth_points(
-            PIPE_CRYSTAL, td.grid.omega, td.omega0_pulse, PIPE_THICKNESS
+        npoints=PIPE_CRYSTAL.depth_points(
+            td.grid.omega, td.omega0_pulse, PIPE_THICKNESS
         ),
         maxiters=3,
     )
@@ -425,7 +426,7 @@ def test_load_and_clean_takes_out_a_response_on_a_grid_with_another_carrier():
         "shg",
         material=PIPE_CRYSTAL,
         thickness=PIPE_THICKNESS,
-        npoints=crystals.depth_points(PIPE_CRYSTAL, g.omega, W0, PIPE_THICKNESS),
+        npoints=PIPE_CRYSTAL.depth_points(g.omega, W0, PIPE_THICKNESS),
         omega0=W0,
     )
     clean = model.trace(ew, normalize=False)
@@ -463,8 +464,7 @@ def test_load_and_clean_takes_out_a_response_on_a_grid_with_another_carrier():
 
 
 def test_a_crystal_corrected_trace_refuses_a_generation_envelope(corrected_tracedata):
-    npoints = crystals.depth_points(
-        PIPE_CRYSTAL,
+    npoints = PIPE_CRYSTAL.depth_points(
         corrected_tracedata.grid.omega,
         corrected_tracedata.omega0_pulse,
         PIPE_THICKNESS,

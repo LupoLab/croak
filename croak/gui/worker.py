@@ -229,14 +229,6 @@ class RetrievalWorker(QThread):
                 # thread: the tilt estimate is reported as a notice instead
                 check_tilt=False,
             )
-            self.finished_ok.emit(result, time.perf_counter() - self._t0)
-            error = pipeline.crystal_tilt_error(self._p, self._td, result)
-            if error is not None and error > TILT_ERROR_WARN:
-                self.notice.emit(
-                    f"The crystal model keeps the signal's tilt to first order "
-                    f"only; what it leaves out changes the signal by {error:.1%} "
-                    f"for this pulse."
-                )
         except StopRetrieval:
             elapsed = time.perf_counter() - self._t0
             if self._stop_result is not None:
@@ -245,6 +237,29 @@ class RetrievalWorker(QThread):
                 self.failed.emit("stopped")
         except Exception as exc:
             self.failed.emit(str(exc))
+        else:
+            self.finished_ok.emit(result, time.perf_counter() - self._t0)
+            self._check_tilt(result)
+
+    def _check_tilt(self, result) -> None:
+        """Report what the crystal's first-order tilt model leaves out, as a notice.
+
+        After ``finished_ok``, so a failure here is reported as a notice about
+        the finished result, never as ``failed``.
+        """
+        try:
+            error = pipeline.crystal_tilt_error(self._p, self._td, result)
+        # anything raised here would otherwise end the thread unseen; the user
+        # is told, and the finished result stands
+        except Exception as exc:
+            self.notice.emit(f"The crystal's tilt check could not run: {exc}")
+            return
+        if error is not None and error > TILT_ERROR_WARN:
+            self.notice.emit(
+                f"The crystal model keeps the signal's tilt to first order "
+                f"only; what it leaves out changes the signal by {error:.1%} "
+                f"for this pulse."
+            )
 
 
 class UncertaintyWorker(QThread):

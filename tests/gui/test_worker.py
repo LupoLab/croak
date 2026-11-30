@@ -129,6 +129,25 @@ def test_retrieval_worker_reports_a_large_crystal_tilt_error(
         assert "2.0%" in notices[0][0]
 
 
+def test_retrieval_worker_tilt_check_failure_is_a_notice_not_a_failure(monkeypatch):
+    # the review of #37: an exception in the estimate emitted `failed` after
+    # `finished_ok` had delivered the result
+    _stub_retrieval(monkeypatch, lambda cb: "result")
+
+    def broken(p, td, result):
+        raise ValueError("no signal from this spectrum")
+
+    monkeypatch.setattr(worker_mod.pipeline, "crystal_tilt_error", broken)
+    w = RetrievalWorker("td", "params")
+    rec = _Recorder(w, "finished_ok", "failed", "notice")
+    w.run()
+    assert len(rec.named("finished_ok")) == 1
+    assert rec.named("failed") == []
+    assert rec.named("notice") == [
+        ("The crystal's tilt check could not run: no signal from this spectrum",)
+    ]
+
+
 def test_retrieval_worker_failure_emits_message(monkeypatch):
     def body(_cb):
         raise RuntimeError("solver diverged")

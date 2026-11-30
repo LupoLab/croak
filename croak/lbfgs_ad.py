@@ -37,10 +37,10 @@ from ._jax_pulse import (
     build_parameterisation,
     time_window_mask,
 )
-from .crystals import CrystalSetup
 from .delay_origin import DELAY_ORIGINS, recentring
 from .focal import FocalMixture
 from .forward_jax import make_param_trace_fn
+from .medium import MediumLike
 from .result import RetrievalResult
 from .smearing import SmearingKernel, check_split_fit
 from .solver import (
@@ -81,10 +81,10 @@ class LBFGSAD(Retriever):
         ``material=None`` (default) is a thin medium. See
         :class:`croak.forward.ForwardModel`.
     smearing : SmearingKernel or None, optional
-        Geometric time-smearing kernel of a non-collinear BOXCARS geometry
-        (default ``None`` = off): a BOXCARS kernel for PG (TG) and SD, or the
-        two-beam kernel for SHG. See :mod:`croak.smearing`
-        and :doc:`/howto/geometric_smearing`.
+        Geometric time-smearing kernel of a non-collinear geometry (default
+        ``None`` = off): a BOXCARS kernel for PG (TG) and SD, or the two-beam
+        kernel for SHG (:func:`~croak.smearing.shg_two_beam_kernel`). See
+        :mod:`croak.smearing` and :doc:`/howto/geometric_smearing`.
     focal : FocalMixture or None, optional
         Chromatic focal mixture (:mod:`croak.focal`) in place of ``smearing``:
         the focal average is carried explicitly, each node applying its own
@@ -227,7 +227,7 @@ class LBFGSAD(Retriever):
         self,
         *,
         maxiters: int = 300,
-        material: str | CrystalSetup | None = None,
+        material: MediumLike = None,
         thickness: float = 0.0,
         npoints: int = 20,
         omega0: float = 0.0,

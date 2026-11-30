@@ -15,7 +15,7 @@ crystal instead. The physics is in
 import math
 
 import croak
-from croak.crystals import CrystalSetup, builtin_crystal, depth_points
+from croak.crystals import CrystalSetup, builtin_crystal
 from croak.geometry import TwoBeamGeometry
 
 crystal = CrystalSetup(
@@ -26,7 +26,7 @@ crystal = CrystalSetup(
     polarization="parallel",              # fundamental in the crossing plane
 )
 thickness = 100e-6
-npoints = depth_points(crystal, g.omega, omega0, thickness)
+npoints = crystal.depth_points(g.omega, omega0, thickness)
 
 res = croak.retrieve(
     trace, g.omega, delays, "shg",
@@ -44,7 +44,12 @@ estimates. The retrieved field is the field at the crystal's entrance face.
 
 - **The crystal.** {func}`~croak.crystals.builtin_crystal` gives a built-in crystal
   ({data}`~croak.crystals.CRYSTALS`) with optmat's recommended indices of both
-  rays; BBO uses Tamošauskas et al. (2018), valid from 188 nm to 5.2 µm. Any
+  rays; BBO uses Tamošauskas et al., Opt. Mater. Express 8, 1410 (2018),
+  [doi:10.1364/OME.8.001410](https://doi.org/10.1364/OME.8.001410), valid from
+  188 nm to 5.2 µm. optmat reads that formula's wavelengths as relative to air,
+  which puts the 800 nm Type I phase-matching angle at 29.226° (29.211° read in
+  vacuum); that it matches a 29.2° cut is a consistency check, not an
+  independent validation. Any
   other uniaxial crystal can be described with
   {class}`~croak.crystals.UniaxialCrystal` and two index functions.
 - **Its angle.** Give the cut angle $\theta_c$ (optic axis to face normal) and
@@ -55,9 +60,9 @@ estimates. The retrieved field is the field at the crystal's entrance face.
 - **The beams.** {class}`~croak.geometry.TwoBeamGeometry` takes the beam
   separation at the focusing optic and its focal length, and is the one place
   the crossing angle comes from. `geometry=None` models collinear beams.
-- **The depth nodes.** {func}`~croak.crystals.depth_points` gives the number of
-  depth nodes the crystal's phase mismatch needs on your grid; the models refuse
-  fewer.
+- **The depth nodes.** {meth}`~croak.crystals.CrystalSetup.depth_points` gives
+  the number of depth nodes the crystal's phase mismatch needs on your grid; the
+  models refuse fewer.
 
 ## Polarisation, and which side the delayed beam is on
 
@@ -100,7 +105,7 @@ switched on.
 
 The two crossing beams' relative delay varies across the focus, which blurs the
 trace along delay. For few-cycle pulses this matters: beams of 20 µm waist crossing
-at a half-angle of 2.9° blur the delay by 2.4 fs rms (5.5 fs FWHM), against a 6 fs
+at a half-angle of 2.9° blur the delay by 2.4 fs rms (5.6 fs FWHM), against a 6 fs
 pulse. Give the beams their diameter and pass the two-beam kernel built from the
 same geometry ([two-beam SHG smearing](geometric_smearing.md#two-beam-shg)):
 
@@ -142,8 +147,12 @@ td = croak.preprocess.load_and_clean(
 ```
 
 A retrieval of the corrected trace must use the same crystal and thickness, and
-refuses anything else. A session does this by itself: with `marginal_correct` on,
-the correction uses the retrieval's crystal. The marginal checks predict through
+refuses anything else ({func}`~croak.pipeline.check_marginal_correction`). A
+session does this by itself: with `marginal_correct` on, the correction uses the
+retrieval's crystal, and the check runs for the retrieval and for every
+uncertainty method. The uncertainty functions take the trace as an array and
+cannot check it: with the API, call
+{func}`~croak.pipeline.check_marginal_correction` before them. The marginal checks predict through
 the crystal in the same way; see
 [Marginal consistency checks](marginal_checks.md#through-an-shg-crystal).
 
@@ -151,16 +160,31 @@ the crystal in the same way; see
 
 - **Fitting the crystal.** Its thickness and angle are inputs, not fitted
   parameters ([issue #26](https://github.com/LupoLab/croak/issues/26)); a
-  session's `fit_thickness` is not applied to a crystal.
+  session's `fit_thickness` is not applied to a crystal, and says so with a
+  warning. The GUI unticks the box.
+- **The generation envelope.** A session's generation envelope
+  (`RetrieveParams.envelope`) is built on the slab's depth nodes, and a crystal
+  sets its own, so a session refuses the two together.
 
 ## How well it works
 
-On full-field simulations of SHG FROG in BBO (Luna.jl, two Gaussian beams
-crossing in two dimensions, the signal collected over the whole beam), the
-crystal model reproduces the simulated traces to about 1 % of their peak
-([issue #27](https://github.com/LupoLab/croak/issues/27),
-[#28](https://github.com/LupoLab/croak/issues/28)). A
-10 fs pulse with 30 fs² of GDD in 100 µm, crossing at 1.4°, was retrieved with a
-duration of 13.80 fs against 13.81 fs and a complex-field error of 0.10, against
-0.52 with the ideal model, which narrows the spectrum to mimic the phase-matching
-filter.
+The model was compared with full-field simulations of SHG FROG in BBO (Luna.jl,
+two Gaussian beams of 20 µm waist crossing in two dimensions, the signal
+collected over the whole beam): case A, a 10 fs pulse with 30 fs² of GDD in
+100 µm at a 1.43° half-angle; case B, a 6 fs pulse with 20 fs³ of TOD in 30 µm
+at 2.86° ([issue #27](https://github.com/LupoLab/croak/issues/27)). The
+agreement holds under two conditions:
+
+- **croak's traces were smeared along delay** by the beams' crossing for the
+  comparison. croak does not model that smearing for SHG yet (see above), so a
+  retrieval reaches this agreement only where the smearing is small against
+  the pulse.
+- **In the principal plane, the arms' delay drift is referenced to mid-depth**,
+  as croak does ([issue #28](https://github.com/LupoLab/croak/issues/28));
+  an earlier reference, off by $\kappa P$, left differences of 4.1 % and 6.1 %.
+
+Under them, croak's traces match the simulated ones to 0.55 % (A) and 0.10 % (B)
+of their peak with the beams crossing out of the principal plane, and to 1.2 %
+and about 0.2 % in it. A small residual offset of time zero can be fitted with
+`fit_tau0`, which runs with a crystal
+([Fitting thickness and τ₀](fitting_thickness_tau0.md)).

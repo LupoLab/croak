@@ -5,7 +5,9 @@ signal generated at every depth :math:`z` of the medium and propagates it to the
 exit face. For PG and SD the fundamental and the signal share one propagation
 constant. For SHG they do not: the signal lives near :math:`2\omega_0`, and in a
 Type I crystal it is the extraordinary wave while the fundamentals are ordinary.
-This module supplies the two propagation constants and the generation prefactor.
+This module supplies the two propagation constants and the generation prefactor:
+:class:`CrystalSetup` is the crystal as mounted, a :class:`croak.medium.Medium` the
+forward models accept as their ``material``.
 
 Propagation constants
 ---------------------
@@ -109,6 +111,7 @@ from .constants import C
 from .geometry import TwoBeamGeometry
 from .interactions import Interaction
 from .maths import derivative, wlfreq
+from .medium import Propagation
 
 __all__ = [
     "CRYSTALS",
@@ -116,15 +119,11 @@ __all__ = [
     "CrystalSetup",
     "CrystalApproximationWarning",
     "PhaseMatching",
-    "Propagation",
     "UniaxialCrystal",
     "builtin_crystal",
-    "check_medium",
     "check_tilt",
-    "depth_points",
     "extraordinary_index",
     "phase_matching_angle",
-    "propagation",
     "shg_marginal",
     "tilt_field_error",
 ]
@@ -161,10 +160,14 @@ class UniaxialCrystal:
         wavelength (m), vectorised over NumPy arrays.
     transparency : tuple of float or None, optional
         Vacuum wavelengths ``(lo, hi)`` (m) over which the indices hold, e.g. a
-        Sellmeier formula's stated range. Outside it the signal is absorbed (its
-        prefactor is zero) and component pairs do not count towards
-        :func:`depth_points`; there a Sellmeier formula runs into its poles.
-        ``None`` (default) trusts the indices wherever they are finite.
+        Sellmeier formula's stated range. Outside it the crystal absorbs: a
+        fundamental frequency there is not transmitted (its input propagator is
+        zero in both arms), and a signal frequency there is not generated (its
+        prefactor is zero). A component pair with any of its three frequencies
+        outside the range therefore contributes nothing, and does not count
+        towards :meth:`CrystalSetup.depth_points`; there a Sellmeier formula runs
+        into its poles. ``None`` (default) trusts the indices wherever they are
+        finite.
 
     Raises
     ------
@@ -201,8 +204,12 @@ class UniaxialCrystal:
 
 
 #: Names of the built-in crystals. Each uses optmat's recommended models of its
-#: ordinary and extraordinary rays (``optmat.solid.models.registry.default_model``),
-#: which state their sources and validity ranges.
+#: ordinary and extraordinary rays (``optmat.solid.models.registry.default_model``).
+#: BBO: the Sellmeier equations of Tamošauskas et al., Opt. Mater. Express 8, 1410
+#: (2018), doi:10.1364/OME.8.001410, Eq. (1), valid over 0.188-5.2 µm. optmat
+#: reads their wavelengths as relative to air, so its indices lie about 4.5e-4
+#: above the printed formula read in vacuum; that choice moves the 800 nm Type I
+#: phase-matching angle from 29.211° (vacuum) to 29.226°, the value croak gives.
 CRYSTALS: tuple[str, ...] = ("BBO",)
 
 
@@ -336,9 +343,15 @@ def phase_matching_angle(
     Raises
     ------
     ValueError
-        If no angle phase-matches it (the crystal is not negative uniaxial there,
-        or its birefringence is too small to cancel the dispersion).
+        If ``wavelength`` is not finite and positive, or no angle phase-matches it
+        (the crystal is not negative uniaxial there, or its birefringence is too
+        small to cancel the dispersion).
     """
+    if not (math.isfinite(wavelength) and wavelength > 0.0):
+        raise ValueError(
+            f"the wavelength to phase-match must be finite and > 0 m, got "
+            f"{wavelength!r}"
+        )
     omega = np.array([wlfreq(wavelength)], dtype=float)
     target = 2.0 * float(
         _k_fundamental(crystal, omega, math.sin(crossing_half_angle))[0]
@@ -397,25 +410,32 @@ class CrystalSetup:
         The two crossing beams; ``None`` (default) is collinear.
     polarization : {"parallel", "perpendicular"} or None, optional
         The fundamental polarisation relative to the beams' crossing plane.
-        Required with a ``geometry``. ``"perpendicular"`` puts the principal plane
-        (which is perpendicular to the ordinary polarisation) in the crossing
-        plane, where the signal's tilt changes its index to first order
-        (modelled, see ``delayed_beam``); ``"parallel"`` makes them
-        perpendicular, where it does not.
+        Required with a ``geometry``, refused without one. ``"perpendicular"``
+        puts the principal plane (which is perpendicular to the ordinary
+        polarisation) in the crossing plane, where the signal's tilt changes its
+        index to first order (modelled, see ``delayed_beam``); ``"parallel"``
+        makes them perpendicular, where it does not.
     delayed_beam : {"toward_axis", "away_from_axis"} or None, optional
         Which side of the bisector the delayed beam crosses on, relative to the
         optic axis, in the principal plane: ``"toward_axis"`` if it makes the
         smaller angle with the optic axis. Required with
-        ``polarization="perpendicular"`` and otherwise ignored; it sets the sign
-        of the arms' opposite delay drift (:meth:`arm_shift`).
+        ``polarization="perpendicular"``, ignored with ``"parallel"`` and refused
+        without a ``geometry``; it sets the sign of the arms' opposite delay drift
+        (:meth:`arm_shift`).
 
     Raises
     ------
     ValueError
         If not exactly one of ``tilt`` and ``phase_match_wavelength`` is given,
         the tilt or the cut angle is out of range, ``phase_match_wavelength`` is
-        not a finite positive wavelength, or ``polarization`` or ``delayed_beam``
-        is missing or invalid.
+        not a finite positive wavelength, ``polarization`` or ``delayed_beam`` is
+        missing or invalid, or either is given without a ``geometry``.
+
+    Notes
+    -----
+    It implements :class:`croak.medium.Medium` (:attr:`dispersive`,
+    :meth:`propagation`, :meth:`check`, :meth:`depth_points`), so it is passed as
+    ``material`` to the forward models; the thickness stays a separate argument.
     """
 
     crystal: UniaxialCrystal
@@ -450,6 +470,15 @@ class CrystalSetup:
             raise ValueError(
                 f"cut_angle must lie in [0, pi/2] rad, got {self.cut_angle!r}"
             )
+        if self.geometry is None and (
+            self.polarization is not None or self.delayed_beam is not None
+        ):
+            raise ValueError(
+                "polarization and delayed_beam describe two crossing beams: give "
+                "them with a geometry, or leave them None for a collinear crystal "
+                f"(got polarization={self.polarization!r}, "
+                f"delayed_beam={self.delayed_beam!r})"
+            )
         if self.geometry is not None and self.polarization not in (
             "parallel",
             "perpendicular",
@@ -459,15 +488,14 @@ class CrystalSetup:
                 "'perpendicular' (the fundamental polarisation relative to the "
                 f"crossing plane), got {self.polarization!r}"
             )
-        if self.in_principal_plane and self.delayed_beam not in (
-            "toward_axis",
-            "away_from_axis",
-        ):
+        if (
+            self.in_principal_plane or self.delayed_beam is not None
+        ) and self.delayed_beam not in ("toward_axis", "away_from_axis"):
             raise ValueError(
-                "with the beams crossing in the principal plane "
-                "(polarization='perpendicular') give delayed_beam='toward_axis' or "
-                "'away_from_axis' (the delayed beam's side of the bisector relative "
-                f"to the optic axis), got {self.delayed_beam!r}"
+                "delayed_beam must be 'toward_axis' or 'away_from_axis' (the "
+                "delayed beam's side of the bisector relative to the optic axis; "
+                "required with the beams crossing in the principal plane, "
+                f"polarization='perpendicular'), got {self.delayed_beam!r}"
             )
 
     @property
@@ -486,8 +514,22 @@ class CrystalSetup:
         Parameters
         ----------
         omega0 : float
-            Pulse carrier (rad/s); refracts an explicit ``tilt``, unused when the
-            crystal is tuned to ``phase_match_wavelength``.
+            Pulse carrier (rad/s), ``> 0``; refracts an explicit ``tilt``, unused
+            when the crystal is tuned to ``phase_match_wavelength``.
+
+        Returns
+        -------
+        float
+            :math:`\theta = \theta_c + \gamma_\mathrm{int}` (rad), in
+            ``[0, pi/2]``.
+
+        Raises
+        ------
+        ValueError
+            If ``omega0`` is not positive, the tuned wavelength cannot be
+            phase-matched (:func:`phase_matching_angle`), tuning needs an internal
+            tilt beyond total internal reflection, or the tilt puts the beams
+            outside 0-90 degrees to the optic axis.
         """
         if not omega0 > 0.0:
             raise ValueError(
@@ -516,11 +558,47 @@ class CrystalSetup:
         return theta
 
     def internal_tilt(self, omega0: float) -> float:
-        r"""Return the internal tilt :math:`\theta - \theta_c` (rad)."""
+        r"""Return the internal tilt :math:`\theta - \theta_c` (rad).
+
+        Parameters
+        ----------
+        omega0 : float
+            Pulse carrier (rad/s), ``> 0``; as for :meth:`internal_angle`.
+
+        Returns
+        -------
+        float
+            :math:`\gamma_\mathrm{int} = \theta - \theta_c` (rad): the angle,
+            inside the crystal, between the beams' bisector and the face normal.
+
+        Raises
+        ------
+        ValueError
+            As :meth:`internal_angle`.
+        """
         return self.internal_angle(omega0) - self.cut_angle
 
     def external_tilt(self, omega0: float) -> float:
-        r"""External tilt :math:`\gamma` (rad): the given one, or the one solved."""
+        r"""Return the external tilt :math:`\gamma` (rad), given or solved.
+
+        Parameters
+        ----------
+        omega0 : float
+            Pulse carrier (rad/s), ``> 0``; as for :meth:`internal_angle`.
+
+        Returns
+        -------
+        float
+            The ``tilt`` given, or the tilt outside the crystal that gives the
+            phase-matching internal angle: :math:`\sin\gamma = n
+            \sin\gamma_\mathrm{int}`, with :math:`n` the ordinary index at
+            ``phase_match_wavelength``.
+
+        Raises
+        ------
+        ValueError
+            As :meth:`internal_angle`, when the tilt is solved.
+        """
         if self.tilt is not None:
             return self.tilt
         # internal_tilt has checked that this is reachable
@@ -547,8 +625,221 @@ class CrystalSetup:
         (derived in ``docs/explanation/forward_model.md``; it agrees with an exact
         boundary-value solve to the mismatch's second order,
         ``tests/test_crystals.py``). Without a tilt it is ``thickness``.
+
+        Parameters
+        ----------
+        thickness : float
+            Plate thickness along the face normal (m), ``>= 0``.
+        omega0 : float
+            Pulse carrier (rad/s).
+
+        Returns
+        -------
+        float
+            The effective path :math:`P` (m).
+
+        Raises
+        ------
+        ValueError
+            If ``thickness`` is negative or not finite, or as
+            :meth:`internal_angle`.
         """
+        _check_thickness(thickness)
         return self._path(thickness, self._carrier(omega0))
+
+    # -- the croak.medium.Medium interface ------------------------------------------
+    @property
+    def dispersive(self) -> bool:
+        """``True``: a crystal always disperses (:class:`croak.medium.Medium`)."""
+        return True
+
+    def propagation(
+        self, omega: ArrayLike, omega0: float, thickness: float
+    ) -> Propagation:
+        """Return the crystal's propagation constants on the centred grid ``omega``.
+
+        The fundamental's is the ordinary wave along the bisector, the signal's the
+        extraordinary wave at the internal angle, both in the frame of the
+        fundamental's group velocity, with the generation prefactor; see the module
+        docstring.
+
+        Parameters
+        ----------
+        omega : array_like
+            Centred angular-frequency grid (rad/s).
+        omega0 : float
+            Pulse carrier (rad/s).
+        thickness : float
+            Plate thickness along the face normal (m), ``>= 0``.
+
+        Returns
+        -------
+        croak.medium.Propagation
+            The two propagation constants, the transmission and prefactor (zero
+            outside the transparency range), the effective path
+            (:meth:`path_length`) and the arms' drift rate (:meth:`arm_shift`).
+
+        Raises
+        ------
+        ValueError
+            If ``thickness`` is negative or not finite, or as
+            :meth:`internal_angle`.
+        """
+        _check_thickness(thickness)
+        omega = np.asarray(omega, dtype=float)
+        carrier = self._carrier(omega0)
+        theta = carrier.theta
+        sin_alpha = math.sin(self.crossing_half_angle)
+        crystal = self.crystal
+        with np.errstate(divide="ignore", invalid="ignore"):
+            k_in = _k_fundamental(crystal, omega + omega0, sin_alpha)
+            k_sig = _k_signal(crystal, omega + 2.0 * omega0, theta)
+        beta1 = _group_delay(crystal, omega0, sin_alpha)
+        beta_in = k_in - beta1 * omega
+        beta_sig = k_sig - beta1 * omega
+        # Prefactor omega_s / n_s, normalised at the carrier 2*omega0
+        # (k_s = omega n / c, so omega/n = omega^2 / (c k_s)).
+        omega_s = omega + 2.0 * omega0
+        k_s0 = float(_k_signal(crystal, np.array([2.0 * omega0]), theta)[0])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            sig_amp = (omega_s**2 / k_sig) / ((2.0 * omega0) ** 2 / k_s0)
+        # Outside the transparency range, at a non-positive frequency or without a
+        # finite index, the indices mean nothing (a Sellmeier formula, even in
+        # lambda^2, returns a finite index at a negative "wavelength"), and the
+        # crystal absorbs. A fundamental there is not transmitted: its transmission
+        # in_amp is zeroed, so it generates nothing in either arm. Zeroing only its
+        # propagation constant would not do: that drops the whole carrier
+        # wavevector, leaving every pair it enters with a mismatch of order k_z, an
+        # oscillation the node rule (which skips those pairs) does not resolve. A
+        # signal frequency there is not generated: its prefactor is zeroed. The
+        # zeroed propagation constants only keep the arrays finite.
+        bad_in = ~(np.isfinite(beta_in) & crystal.transparent(omega + omega0))
+        beta_in[bad_in] = 0.0
+        in_amp = np.where(bad_in, 0.0, 1.0)
+        bad_sig = ~(
+            np.isfinite(beta_sig) & np.isfinite(sig_amp) & crystal.transparent(omega_s)
+        )
+        beta_sig[bad_sig] = 0.0
+        sig_amp[bad_sig] = 0.0
+        return Propagation(
+            beta_in,
+            beta_sig,
+            in_amp,
+            sig_amp,
+            self._path(float(thickness), carrier),
+            self._shift(carrier),
+        )
+
+    def depth_points(self, omega: ArrayLike, omega0: float, thickness: float) -> int:
+        r"""Return the Gauss–Legendre depth nodes that resolve the phase mismatch.
+
+        The depth integral of one component pair is :math:`\int_0^P e^{-i\Delta k
+        z} \mathrm dz` over the effective path :math:`P` (:meth:`path_length`), an
+        oscillation of :math:`2\varphi` rad with :math:`\varphi = |\Delta k|
+        P/2`. Gauss–Legendre with :math:`n` nodes integrates it to an absolute
+        error below :math:`10^{-6}` of :math:`P` once :math:`n \ge
+        \lceil\varphi\rceil + 3` (checked for :math:`0.5 \le \varphi \le 60` in
+        ``tests/test_crystals.py``). :math:`\varphi` is the maximum over every
+        pair of grid frequencies that lands on the signal grid and lies within the
+        transparency range (the others generate nothing), so the rule holds
+        wherever the retrieved field puts energy. Crossing in the principal plane,
+        :math:`\Delta k` includes the arms' delay drift
+        :math:`\kappa(\omega_1-\omega_2)` (:meth:`arm_shift`), which grows with
+        the grid's span: about 12 rad of :math:`\varphi` for 500 µm at a 5.7°
+        half-angle on a 1.5 fs grid.
+
+        Parameters
+        ----------
+        omega : array_like
+            Centred angular-frequency grid (rad/s).
+        omega0 : float
+            Pulse carrier (rad/s).
+        thickness : float
+            Plate thickness (m), ``>= 0``.
+
+        Returns
+        -------
+        int
+            The number of nodes; ``1`` for a zero thickness.
+
+        Raises
+        ------
+        ValueError
+            If ``thickness`` is negative or not finite, no pair of grid
+            frequencies lies within the crystal's transparency range, or as
+            :meth:`internal_angle`.
+        """
+        _check_thickness(thickness)
+        omega = np.asarray(omega, dtype=float)
+        return _depth_points(self, omega, omega0, thickness, self._carrier(omega0))
+
+    def check(
+        self,
+        interaction: Interaction,
+        thickness: float,
+        npoints: int,
+        omega: ArrayLike,
+        omega0: float,
+        quadrature: str = "gausslegendre",
+    ) -> None:
+        """Raise unless the crystal can model ``interaction`` as configured.
+
+        Parameters
+        ----------
+        interaction : Interaction
+            The nonlinear interaction; SHG only.
+        thickness : float
+            Plate thickness (m), ``>= 0``.
+        npoints : int
+            Depth quadrature nodes the model will use.
+        omega : array_like
+            Centred angular-frequency grid (rad/s).
+        omega0 : float
+            Pulse carrier (rad/s).
+        quadrature : str, optional
+            The depth quadrature; the node rule is for ``"gausslegendre"``
+            (default).
+
+        Raises
+        ------
+        ValueError
+            If the interaction is not SHG, the angle cannot be solved
+            (:meth:`internal_angle`), the thickness is negative or not finite, the
+            quadrature is not Gauss–Legendre at a non-zero thickness, the grid lies
+            outside the transparency range (even at zero thickness, where the model
+            would otherwise return a zero trace), or ``npoints`` is fewer than
+            :meth:`depth_points`.
+
+        Notes
+        -----
+        What the model leaves out of the signal's tilt depends on where the pulse
+        has light, which the forward model does not know; :func:`check_tilt` tests
+        it once the spectrum is known.
+        """
+        if interaction.name != "shg":
+            raise ValueError(
+                f"a CrystalSetup models Type I SHG only, not "
+                f"{interaction.name.upper()}; give a material name for a "
+                f"{interaction.name.upper()} slab"
+            )
+        carrier = self._carrier(omega0)  # the carrier, the angle and tilt are valid
+        _check_thickness(thickness)
+        if thickness and quadrature != "gausslegendre":
+            raise ValueError(
+                f"a crystal needs Gauss-Legendre depth quadrature (its node rule, "
+                f"CrystalSetup.depth_points, is derived for it), got {quadrature!r}"
+            )
+        # also at zero thickness: a grid the crystal is opaque over gives no signal
+        needed = _depth_points(
+            self, np.asarray(omega, dtype=float), omega0, thickness, carrier
+        )
+        if npoints < needed:
+            raise ValueError(
+                f"{npoints} depth nodes under-resolve the crystal's phase mismatch: "
+                f"use npoints >= {needed} (CrystalSetup.depth_points; the count is "
+                f"set by the widest component pairs on the grid within the "
+                f"crystal's transparency range)"
+            )
 
     def _carrier(self, omega0: float) -> _Carrier:
         """Solve the angles at the carrier once, for the methods that share them."""
@@ -608,6 +899,21 @@ class CrystalSetup:
         the trace's time zero (:doc:`/explanation/forward_model`). The sign of
         :math:`\kappa` is ``+`` with the delayed beam toward the optic axis. ``0``
         out of the principal plane, where the term is second order.
+
+        Parameters
+        ----------
+        omega0 : float
+            Pulse carrier (rad/s).
+
+        Returns
+        -------
+        float
+            :math:`\kappa` (s/m).
+
+        Raises
+        ------
+        ValueError
+            As :meth:`internal_angle`, in the principal plane.
         """
         if not self.in_principal_plane:
             return 0.0
@@ -621,125 +927,6 @@ class CrystalSetup:
     def _refract(self, gamma: float, omega0: float) -> float:
         """Refract an external tilt ``gamma`` inside (Snell, ordinary index)."""
         return math.asin(math.sin(gamma) / self._n_refraction(omega0))
-
-
-@dataclass(frozen=True)
-class Propagation:
-    """Propagation constants and generation prefactor on a model's grid.
-
-    Attributes
-    ----------
-    beta_in : numpy.ndarray
-        Fundamental propagation constant (rad/m), centred order.
-    beta_sig : numpy.ndarray
-        Signal propagation constant (rad/m), centred order.
-    sig_amp : numpy.ndarray
-        Real generation prefactor of the signal, centred order (ones for PG, SD
-        and a dispersionless medium).
-    path_length : float
-        Distance the beams travel through the medium (m).
-    arm_shift : float
-        Rate (s/m) at which the arms' delays drift apart with depth
-        (:meth:`CrystalSetup.arm_shift`); ``0`` but for a crystal crossed in its
-        principal plane.
-    """
-
-    beta_in: NDArray[np.float64]
-    beta_sig: NDArray[np.float64]
-    sig_amp: NDArray[np.float64]
-    path_length: float
-    arm_shift: float = 0.0
-
-    def arm_props(
-        self,
-        beta_in: NDArray[np.float64],
-        omega: NDArray[np.float64],
-        nodes: NDArray[np.float64],
-    ) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
-        r"""Return the test and gate input propagators, shape ``(N, Q)``.
-
-        ``beta_in`` and ``omega`` in the order the caller works in (centred or
-        DFT-bin). Each arm travels to depth ``z_q`` with ``beta_in``; with an
-        :attr:`arm_shift` :math:`\kappa`, the test arm also carries
-        :math:`e^{i\kappa\Omega(P/2-z_q)}` and the gate its inverse (the drift
-        referenced to mid-depth; :meth:`CrystalSetup.arm_shift`).
-        """
-        base = np.exp(1j * np.outer(beta_in, nodes))
-        if self.arm_shift == 0.0:
-            return base, base
-        drift = np.exp(
-            1j * self.arm_shift * np.outer(omega, 0.5 * self.path_length - nodes)
-        )
-        test = np.asarray(base * drift, dtype=np.complex128)
-        return test, np.asarray(base / drift, dtype=np.complex128)
-
-
-def propagation(
-    material: str | CrystalSetup | None,
-    omega: ArrayLike,
-    omega0: float,
-    thickness: float,
-) -> Propagation:
-    """Propagation constants of a medium on the centred grid ``omega``.
-
-    Parameters
-    ----------
-    material : str, CrystalSetup or None
-        A named isotropic material (:func:`croak.materials.beta`, shared by the
-        fundamental and the signal: PG, SD), a :class:`CrystalSetup` (SHG), or
-        ``None`` for a dispersionless medium.
-    omega : array_like
-        Centred angular-frequency grid (rad/s).
-    omega0 : float
-        Pulse carrier (rad/s).
-    thickness : float
-        Plate thickness (m).
-
-    Returns
-    -------
-    Propagation
-        The two propagation constants, the prefactor and the path length.
-    """
-    omega = np.asarray(omega, dtype=float)
-    if not isinstance(material, CrystalSetup):
-        beta = materials.beta(material, omega, omega0)
-        return Propagation(beta, beta, np.ones_like(omega), float(thickness))
-    setup = material
-    carrier = setup._carrier(omega0)
-    theta = carrier.theta
-    sin_alpha = math.sin(setup.crossing_half_angle)
-    crystal = setup.crystal
-    with np.errstate(divide="ignore", invalid="ignore"):
-        k_in = _k_fundamental(crystal, omega + omega0, sin_alpha)
-        k_sig = _k_signal(crystal, omega + 2.0 * omega0, theta)
-    beta1 = _group_delay(crystal, omega0, sin_alpha)
-    beta_in = k_in - beta1 * omega
-    beta_sig = k_sig - beta1 * omega
-    # Prefactor omega_s / n_s, normalised at the carrier 2*omega0 (k_s = omega n / c,
-    # so omega/n = omega^2 / (c k_s)).
-    omega_s = omega + 2.0 * omega0
-    k_s0 = float(_k_signal(crystal, np.array([2.0 * omega0]), theta)[0])
-    with np.errstate(divide="ignore", invalid="ignore"):
-        sig_amp = (omega_s**2 / k_sig) / ((2.0 * omega0) ** 2 / k_s0)
-    # Outside the transparency range, at a non-positive frequency or without a
-    # finite index, the indices mean nothing (a Sellmeier formula, even in lambda^2,
-    # returns a finite index at a negative "wavelength"). As materials.beta does,
-    # the propagation constant is zeroed there, so a field component passes
-    # unpropagated; the signal's prefactor is zeroed too, so none is generated.
-    bad_in = ~(np.isfinite(beta_in) & crystal.transparent(omega + omega0))
-    beta_in[bad_in] = 0.0
-    bad_sig = ~(
-        np.isfinite(beta_sig) & np.isfinite(sig_amp) & crystal.transparent(omega_s)
-    )
-    beta_sig[bad_sig] = 0.0
-    sig_amp[bad_sig] = 0.0
-    return Propagation(
-        beta_in,
-        beta_sig,
-        sig_amp,
-        setup._path(float(thickness), carrier),
-        setup._shift(carrier),
-    )
 
 
 def _group_delay(crystal: UniaxialCrystal, omega0: float, sin_alpha: float) -> float:
@@ -822,52 +1009,6 @@ def _pair_mismatch(
     return dk[ok], w1[ok], w2[ok]
 
 
-def depth_points(
-    setup: CrystalSetup, omega: ArrayLike, omega0: float, thickness: float
-) -> int:
-    r"""Gauss–Legendre depth nodes needed to resolve the crystal's phase mismatch.
-
-    The depth integral of one component pair is :math:`\int_0^L e^{-i\Delta k z}
-    \mathrm dz`, an oscillation of :math:`2\varphi` rad with
-    :math:`\varphi = |\Delta k| L/2`. Gauss–Legendre with :math:`n` nodes
-    integrates it to an absolute error below :math:`10^{-6}` of :math:`L` once
-    :math:`n \ge \lceil\varphi\rceil + 3` (checked for :math:`0.5 \le \varphi \le
-    60` in ``tests/test_crystals.py``). :math:`\varphi` is the maximum over every
-    pair of grid frequencies that lands on the signal grid, so the rule holds
-    wherever the retrieved field puts energy. Crossing in the principal plane,
-    :math:`\Delta k` includes the arms' delay drift
-    :math:`\kappa(\omega_1-\omega_2)` (:meth:`CrystalSetup.arm_shift`), which
-    grows with the grid's span: about 12 rad of :math:`\varphi` for 500 µm at a
-    5.7° half-angle on a 1.5 fs grid.
-
-    Parameters
-    ----------
-    setup : CrystalSetup
-        The crystal.
-    omega : array_like
-        Centred angular-frequency grid (rad/s).
-    omega0 : float
-        Pulse carrier (rad/s).
-    thickness : float
-        Plate thickness (m).
-
-    Returns
-    -------
-    int
-        The number of nodes; ``1`` for a zero thickness.
-
-    Raises
-    ------
-    ValueError
-        If ``thickness`` is negative or not finite, or no pair of grid frequencies
-        lies within the crystal's transparency range.
-    """
-    _check_thickness(thickness)
-    return _depth_points(
-        setup, np.asarray(omega, dtype=float), omega0, thickness, setup._carrier(omega0)
-    )
-
-
 def _check_thickness(thickness: float) -> None:
     """Raise unless ``thickness`` is a finite, non-negative length (m)."""
     if not (math.isfinite(thickness) and thickness >= 0.0):
@@ -883,7 +1024,7 @@ def _depth_points(
     thickness: float,
     carrier: _Carrier,
 ) -> int:
-    """:func:`depth_points` with the thickness checked and the carrier solved."""
+    """:meth:`CrystalSetup.depth_points` with the thickness checked, carrier solved."""
     dk, *_ = _pair_mismatch(setup, omega, omega0, carrier)
     if thickness == 0.0:
         return 1
@@ -931,8 +1072,9 @@ def shg_marginal(
 
     Parseval's theorem over delay turning the delay sum of :math:`|\psi|^2` into a
     sum over component pairs. :math:`a_s` is the generation prefactor and :math:`P`
-    the path (:func:`propagation`); :math:`\Delta k = k_s(\omega_1+\omega_2) -
-    k_z(\omega_1) - k_z(\omega_2) - \kappa(\omega_1-\omega_2)` is the pair's
+    the path (:meth:`CrystalSetup.propagation`); :math:`\Delta k =
+    k_s(\omega_1+\omega_2) - k_z(\omega_1) - k_z(\omega_2) -
+    \kappa(\omega_1-\omega_2)` is the pair's
     mismatch, with the arms' delay drift :math:`\kappa`
     (:meth:`CrystalSetup.arm_shift`), and :math:`P^2\operatorname{sinc}^2` the
     modulus squared of its depth integral, done analytically. The drift's sign does
@@ -989,8 +1131,8 @@ def shg_marginal(
     # The same propagation constants as the forward model, in its frame (the
     # group-delay term beta_1 * Omega cancels in the mismatch, since the signal
     # offset is the sum of the pair's offsets).
-    fundamental = propagation(setup, omega - omega0, omega0, thickness)
-    generated = propagation(setup, signal - 2.0 * omega0, omega0, thickness)
+    fundamental = setup.propagation(omega - omega0, omega0, thickness)
+    generated = setup.propagation(signal - 2.0 * omega0, omega0, thickness)
     path = fundamental.path_length
     kappa = fundamental.arm_shift
     beta_in = fundamental.beta_in
@@ -1016,88 +1158,6 @@ def shg_marginal(
         )
         out[k] = generated.sig_amp[k] ** 2 * float(np.sum(weight * response))
     return out
-
-
-def check_medium(
-    interaction: Interaction,
-    material: str | CrystalSetup | None,
-    thickness: float,
-    npoints: int,
-    omega: ArrayLike,
-    omega0: float,
-    quadrature: str = "gausslegendre",
-) -> None:
-    r"""Check that a medium suits the interaction; the forward models' shared guard.
-
-    Parameters
-    ----------
-    interaction : Interaction
-        The nonlinear interaction.
-    material : str, CrystalSetup or None
-        The medium (see :func:`propagation`).
-    thickness : float
-        Plate thickness (m).
-    npoints : int
-        Depth quadrature nodes the model will use.
-    omega : array_like
-        Centred angular-frequency grid (rad/s).
-    omega0 : float
-        Pulse carrier (rad/s).
-    quadrature : str, optional
-        The depth quadrature; a crystal's node rule is for ``"gausslegendre"``
-        (default).
-
-    Raises
-    ------
-    ValueError
-        If an isotropic slab is given for SHG (its signal lies near
-        :math:`2\omega_0`, outside a material's single propagation constant), a
-        crystal for an interaction other than SHG, a negative or non-finite
-        thickness, a grid outside the crystal's transparency range (even at zero
-        thickness, where the model would otherwise return a zero trace), or too few
-        depth nodes for the crystal's phase mismatch (see :func:`depth_points`).
-
-    Notes
-    -----
-    What the model leaves out of the signal's tilt depends on where the pulse
-    has light, which the forward model does not know; :func:`check_tilt` tests
-    it once the spectrum is known.
-    """
-    is_crystal = isinstance(material, CrystalSetup)
-    if interaction.omega0_scale != 1.0 and material is not None and thickness:
-        if not is_crystal:
-            raise ValueError(
-                f"dispersive propagation in an isotropic slab ({material!r}) "
-                f"cannot model {interaction.name.upper()}: its signal lies near "
-                f"{interaction.omega0_scale:g}x the carrier, so it needs its own "
-                f"propagation constant; give a croak.crystals.CrystalSetup"
-            )
-    if is_crystal and interaction.name != "shg":
-        raise ValueError(
-            f"a CrystalSetup models Type I SHG only, not "
-            f"{interaction.name.upper()}; give a material name for a "
-            f"{interaction.name.upper()} slab"
-        )
-    if not is_crystal:
-        return
-    carrier = material._carrier(omega0)  # the carrier, the angle and tilt are valid
-    _check_thickness(thickness)
-    if thickness and quadrature != "gausslegendre":
-        raise ValueError(
-            f"a crystal needs Gauss-Legendre depth quadrature (its node rule, "
-            f"depth_points, is derived for it), got {quadrature!r}"
-        )
-    # also at zero thickness: a grid the crystal is opaque over gives no signal
-    needed = _depth_points(
-        material, np.asarray(omega, dtype=float), omega0, thickness, carrier
-    )
-    if npoints < needed:
-        raise ValueError(
-            f"{npoints} depth nodes under-resolve the crystal's phase mismatch: use "
-            f"npoints >= {needed} (croak.crystals.depth_points; the count is set by "
-            f"the widest component pairs on the grid within the crystal's "
-            f"transparency range)"
-        )
 
 
 def _signal_direction(
@@ -1137,6 +1197,7 @@ class _PairSum:
 
     w: NDArray[np.float64]  # grid offsets from the carrier (rad/s)
     b_in: NDArray[np.float64]  # fundamental propagation constant (rad/m)
+    in_amp: NDArray[np.float64]  # fundamental transmission (0 where absorbed)
     b_sig: NDArray[np.float64]  # signal propagation constant (rad/m)
     amp: NDArray[np.float64]  # signal prefactor
     path: float  # effective path (m)
@@ -1155,7 +1216,7 @@ def _pair_sum(
 ) -> _PairSum:
     """Precompute :class:`_PairSum` for ``setup`` on the centred grid ``omega``."""
     carrier = setup._carrier(omega0)
-    prop = propagation(setup, omega, omega0, thickness)
+    prop = setup.propagation(omega, omega0, thickness)
     sin_alpha = math.sin(setup.crossing_half_angle)
     w = np.fft.ifftshift(omega)
     amp = np.fft.ifftshift(prop.sig_amp)
@@ -1168,6 +1229,7 @@ def _pair_sum(
     return _PairSum(
         w=w,
         b_in=np.fft.ifftshift(prop.beta_in),
+        in_amp=np.fft.ifftshift(prop.in_amp),
         b_sig=np.fft.ifftshift(prop.beta_sig),
         amp=amp,
         path=prop.path_length,
@@ -1204,7 +1266,8 @@ def _pair_signal(
     """
     p = pairs
     n = p.w.size
-    e = np.fft.ifftshift(amplitude).astype(complex)
+    # an absorbed fundamental generates nothing in either arm, as in the model
+    e = np.fft.ifftshift(amplitude).astype(complex) * p.in_amp
     e_tau = e * np.exp(1j * p.w * tau)
     j = np.arange(n)
     psi = np.zeros(n, dtype=complex)
@@ -1288,7 +1351,9 @@ def tilt_field_error(
     Raises
     ------
     ValueError
-        If ``amplitude`` is zero everywhere or ``delays`` is empty.
+        If ``amplitude`` is zero everywhere, ``delays`` is empty, the crystal
+        generates no signal from the spectrum (its light lies outside the
+        transparency range), or as :meth:`CrystalSetup.propagation`.
     """
     if not setup.in_principal_plane or not thickness:
         return 0.0
@@ -1306,6 +1371,11 @@ def tilt_field_error(
         exact = _pair_signal(pairs, amplitude, float(tau), tilted=True)
         worst = max(worst, float(np.max(np.abs(model - exact))))
         peak = max(peak, float(np.max(np.abs(exact))))
+    if not peak > 0.0:
+        raise ValueError(
+            f"{setup.crystal.name} generates no signal from this spectrum: its "
+            f"light lies outside the crystal's transparency range"
+        )
     return worst / peak
 
 

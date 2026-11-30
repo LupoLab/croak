@@ -23,7 +23,6 @@ from PySide6.QtWidgets import QGridLayout, QWidget
 
 from .. import dispersion
 from ..constants import C
-from ..crystals import depth_points
 from ..forward import maketrace
 from ..grid import Grid
 from ..interactions import INTERACTIONS, get_interaction
@@ -51,6 +50,15 @@ _GDD_RANGE = (-10000.0, 10000.0)
 _TOD_RANGE = (-100000.0, 100000.0)
 _FOD_RANGE = (-1000000.0, 1000000.0)
 _SHAPES = ["Gaussian", "Sech²"]
+
+#: The live preview of a trace through the crystal runs on a grid this many times
+#: coarser in time (the same window, every fourth sample). The crystal model's
+#: cost grows as the grid's points times the depth nodes, and the nodes grow with
+#: the grid's frequency span, so this cuts it about 16-fold (5.5 s to 0.11 s for
+#: 1000 µm of BBO with a 10 fs pulse). The auto-sized grid samples the pulse 24
+#: times per FWHM, so a sixth of that still holds its spectrum; Continue
+#: generates the trace on the full grid.
+CRYSTAL_PREVIEW_COARSENING = 4
 
 
 class StageSynthetic(Stage):
@@ -378,9 +386,12 @@ class StageSynthetic(Stage):
         n = int(min(max(n, 256), 8192))
         return Grid(n, dt=dt)
 
-    def _pulse(self):
+    def _pulse(self, preview: bool = False):
         fwhm, omega0, gdd, tod, fod, mats = self._coeffs()
         grid = self._build_grid(fwhm, gdd)
+        if preview and self._crystal_on():
+            k = CRYSTAL_PREVIEW_COARSENING
+            grid = Grid(grid.n // k, dt=grid.dt * k)
         if self.shape.currentText().startswith("Gauss"):
             ew = gaussian_pulse(grid, fwhm)
         else:
@@ -437,23 +448,30 @@ class StageSynthetic(Stage):
         order = np.argsort(lam)
         return lam[order], delays, T[order]
 
-    def _crystal_kwargs(self, grid, omega0) -> dict:
-        """The forward model's crystal keywords, or none for a thin medium.
+    def _crystal_on(self) -> bool:
+        """Whether the trace is generated through a crystal of non-zero thickness.
 
-        Through the crystal panel's crystal when it is modelled, as the marginal
-        check and the retrieval will see it.
+        The crystal panel's crystal when it is modelled, as the marginal check
+        and the retrieval will see it.
         """
         p = self.state.retrieve
-        thickness = p.thickness_um * 1e-6
-        if not (
-            self.interaction.currentText() == "shg" and p.dispersive and thickness > 0
-        ):
+        return (
+            self.interaction.currentText() == "shg"
+            and p.dispersive
+            and p.thickness_um > 0
+        )
+
+    def _crystal_kwargs(self, grid, omega0) -> dict:
+        """The forward model's crystal keywords, or none for a thin medium."""
+        if not self._crystal_on():
             return {}
+        p = self.state.retrieve
+        thickness = p.thickness_um * 1e-6
         setup = crystal_setup(p)
         return {
             "material": setup,
             "thickness": thickness,
-            "npoints": depth_points(setup, grid.omega, omega0, thickness),
+            "npoints": setup.depth_points(grid.omega, omega0, thickness),
             "omega0": omega0,
         }
 
@@ -476,7 +494,7 @@ class StageSynthetic(Stage):
     # -- preview ------------------------------------------------------------
     def _recompute(self):
         try:
-            grid, ew, omega0 = self._pulse()
+            grid, ew, omega0 = self._pulse(preview=True)
             lam_sig, delays, trace = self._signal_trace(grid, ew, omega0)
         except Exception as exc:
             self.set_status(f"Generation failed: {exc}")

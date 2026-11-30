@@ -14,7 +14,12 @@ import pytest
 pytest.importorskip("PySide6")
 
 from croak.grid import Grid
-from croak.gui.crystal_panel import CRYSTAL_HELP, CrystalPanel
+from croak.gui.crystal_panel import (
+    CRYSTAL_HELP,
+    NO_CARRIER,
+    CrystalPanel,
+    retrieve_summary,
+)
 from croak.gui.help import flatten
 from croak.gui.state import WizardState
 from croak.session.params import RetrieveParams
@@ -97,6 +102,31 @@ def test_crystal_panel_readouts_before_any_data(panel):
     assert "θ inside" in text and "path =" in text
     assert "depth nodes: after Prepare" in text
     assert text.endswith("at 800 nm (the phase-matched wavelength)")
+
+
+def test_crystal_panel_tilt_mode_before_any_data_has_no_carrier(panel):
+    # the review of #37: the phase-matched wavelength is disabled in tilt mode,
+    # so it is not used as a stand-in carrier
+    panel.separation_spin.setValue(5.0)
+    panel.angle_mode_combo.setCurrentText("External tilt")
+    assert panel.crystal_readout.text() == NO_CARRIER
+    # the crossing angle is the beams' alone; the smearing width needs a carrier
+    assert panel.geometry_readout.text() == (
+        "Crossing half-angle α = 1.432°\nDelay smearing: once a trace is loaded"
+    )
+    panel.crystal_check.setChecked(True)
+    assert NO_CARRIER in retrieve_summary(panel.state)
+
+
+def test_crystal_panel_zero_focal_length_is_explained(panel):
+    # a session can hold focal_f_mm = 0, which the spin box cannot reach; the
+    # read-outs explain it instead of raising ZeroDivisionError in the slot
+    _prepared(panel)
+    panel.state.retrieve.beam_separation_mm = 5.0
+    panel.state.retrieve.focal_f_mm = 0.0
+    panel.refresh()
+    assert panel.geometry_readout.text().startswith("No valid geometry:")
+    assert panel.crystal_readout.text().startswith("No valid crystal:")
 
 
 def test_crystal_panel_readouts_at_the_prepare_band_once_loaded(panel):
