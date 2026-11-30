@@ -579,6 +579,26 @@ def test_stage_retrieve_crystal_readout_without_a_trace(stage):
     assert "θ inside" in stage._crystal_summary()
 
 
+def test_stage_retrieve_tilt_mode_without_a_trace_has_no_carrier(stage):
+    # the phase-matched wavelength is disabled in tilt mode, so it is not used
+    # as a stand-in carrier
+    stage.state.tracedata = None
+    stage.state.retrieve.angle_mode = "tilt"
+    assert stage._crystal_summary() == (
+        "The internal angle and path need a trace's carrier."
+    )
+
+
+def test_stage_retrieve_zero_focal_length_is_explained(stage):
+    # a session can hold focal_f_mm = 0, which the spin box cannot reach; the
+    # read-outs explain it instead of raising ZeroDivisionError in the slot
+    _shg_trace(stage)
+    stage.state.retrieve.focal_f_mm = 0.0
+    stage._refresh_crystal()
+    assert stage.geometry_readout.text().startswith("No valid geometry:")
+    assert stage.crystal_readout.text().startswith("No valid crystal:")
+
+
 def test_stage_retrieve_thickness_fit_is_off_for_a_crystal(stage):
     _shg_trace(stage)
     stage.solver_combo.setCurrentText("lbfgs-ad")

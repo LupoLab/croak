@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from .. import crystals, materials, plotting, smearing
 from ..constants import C
+from ..geometry import TwoBeamGeometry
 from ..plotting.screen import convergence_view
 from ..processing import (
     ProcessedResult,
@@ -1215,19 +1216,33 @@ class StageRetrieve(RunControls, Stage):
         self.delayed_beam_combo.setEnabled(
             crossing and p.polarization == "perpendicular"
         )
-        if crossing:
-            alpha = math.degrees(math.atan(p.beam_separation_mm / (2 * p.focal_f_mm)))
-            self.geometry_readout.setText(f"Crossing half-angle α = {alpha:.3f}°")
-        else:
-            self.geometry_readout.setText("Collinear beams")
+        self.geometry_readout.setText(self._geometry_summary())
         self.crystal_readout.setText(self._crystal_summary())
+
+    def _geometry_summary(self) -> str:
+        """Describe the beams' crossing the settings give, or why they give none."""
+        p = self.state.retrieve
+        if p.beam_separation_mm <= 0:
+            return "Collinear beams"
+        try:
+            geometry = TwoBeamGeometry(p.beam_separation_mm * 1e-3, p.focal_f_mm * 1e-3)
+        except ValueError as err:
+            return f"No valid geometry: {err}"
+        return (
+            f"Crossing half-angle α = {math.degrees(geometry.crossing_half_angle):.3f}°"
+        )
 
     def _crystal_summary(self) -> str:
         """Describe the crystal the settings give, or why they give none."""
         p = self.state.retrieve
         td = self.state.tracedata
+        if td is None and p.angle_mode == "tilt":
+            # the refraction, and so the internal angle and the path, depend on
+            # the carrier; the phase-matched wavelength is not used in this mode
+            return "The internal angle and path need a trace's carrier."
         try:
             setup = crystal_setup(p)
+            # without a trace, the wavelength the crystal is tuned to
             omega0 = (
                 td.omega0_pulse
                 if td is not None
