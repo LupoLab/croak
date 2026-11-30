@@ -14,7 +14,6 @@ import numpy as np
 import pytest
 from test_crystals import BBO, W0
 
-from croak import crystals
 from croak.constants import C
 from croak.crystals import CrystalSetup
 from croak.forward import ForwardModel
@@ -25,8 +24,8 @@ from croak.interactions import INTERACTIONS, Interaction
 from croak.pulses import gaussian_pulse
 from croak.smearing import SmearingKernel, check_kernel, shg_two_beam_kernel
 
-# Beams 10 mm apart at f = 100 mm (2.86 degrees), 2.6 mm across: a 12.5 um focal
-# waist and about 1.5 fs of rms delay smearing at 800 nm.
+# Beams 10 mm apart at f = 100 mm (2.86 degrees), 2.6 mm across: a 19.6 um focal
+# waist (w0 = 2 lambda f / (pi D)) and 2.31 fs of rms delay smearing at 800 nm.
 GEOMETRY = TwoBeamGeometry(
     beam_separation=10e-3, focal_length=0.1, beam_diameter=2.6e-3
 )
@@ -62,13 +61,50 @@ def test_kernel_width_is_the_spread_of_delay_across_two_tilted_beams():
     # abs=0 because the widths (~1e-15 s) are below approx's default abs tolerance
     assert k.sigma_delta == pytest.approx(rms, rel=1e-9, abs=0)
     assert (k.sigma_p, k.rho, k.npoints) == (0.0, 0.0, 1)
-    # exactly the small-angle-free form lambda d / (sqrt 2 pi D c)
+    # exactly lambda d / (sqrt 2 pi D c): no small-angle step (tan alpha = d / 2f
+    # and w0 = 2 lambda f / (pi D), so f cancels, to paraxial order in the waist)
     closed = 800e-9 * 10e-3 / (math.sqrt(2) * math.pi * 2.6e-3 * C)
     assert k.sigma_delta == pytest.approx(closed, rel=1e-12, abs=0)
     # the spot, and so the width, scales with the wavelength
     assert shg_two_beam_kernel(GEOMETRY, 400e-9).sigma_delta == pytest.approx(
         k.sigma_delta / 2, rel=1e-12, abs=0
     )
+
+
+def test_kernel_width_from_a_two_dimensional_integral_through_a_thick_slab():
+    # The review of #38: a check of the physics, not of the docstring's algebra.
+    # Integrate over the (x, z) crossing plane through a slab many waists thick,
+    # weighting each point by the product of the two beams' intensities, each
+    # from that point's distance to its own axis (the beams travel along
+    # (+-sin alpha, cos alpha) through the origin); the delay there is the
+    # difference of the two pulse fronts' arrival times. Neither the cos(alpha)
+    # footprint nor the factorisation in z is assumed.
+    alpha = math.atan(10e-3 / 0.2)
+    w0 = 2 * 800e-9 * 0.1 / (math.pi * 2.6e-3)
+    sin_a, cos_a = math.sin(alpha), math.cos(alpha)
+    x = np.linspace(-6 * w0, 6 * w0, 601)[:, None]
+    z = np.linspace(-150e-6, 150e-6, 301)[None, :]  # 300 um, 15 waists
+    distance_1 = x * cos_a - z * sin_a  # from the axis along (+sin, cos)
+    distance_2 = x * cos_a + z * sin_a  # from the axis along (-sin, cos)
+    weight = np.exp(-2 * (distance_1**2 + distance_2**2) / w0**2)
+    arrival_1 = (x * sin_a + z * cos_a) / C  # the pulse front normal to each axis
+    arrival_2 = (-x * sin_a + z * cos_a) / C
+    delay = arrival_1 - arrival_2
+    rms = math.sqrt(np.sum(weight * delay**2) / np.sum(weight))
+    # the x grid samples the Gaussian finely (spacing w0 / 50) and to 6 w0, so
+    # its moment is exact to rounding; the slab's edges cut the z weight off,
+    # which the delay does not depend on, so they do not matter
+    k = shg_two_beam_kernel(GEOMETRY, 800e-9)
+    assert k.sigma_delta == pytest.approx(rms, rel=1e-9, abs=0)
+
+
+def test_kernel_delay_fwhm_is_that_of_a_gaussian():
+    k = SmearingKernel(sigma_p=0.0, sigma_delta=2.39e-15, npoints=1)
+    # 2.39 fs rms is 5.6 fs FWHM (docs/howto/shg_crystal.md)
+    assert k.delay_fwhm == pytest.approx(5.628e-15, rel=1e-3, abs=0)
+    # by definition: the Gaussian falls to half its peak at +-FWHM / 2
+    half = math.exp(-0.5 * (k.delay_fwhm / 2 / k.sigma_delta) ** 2)
+    assert half == pytest.approx(0.5, rel=1e-12)
 
 
 def test_kernel_needs_the_beam_diameter_and_a_wavelength():
@@ -211,7 +247,7 @@ def test_a_split_smearing_fit_needs_a_shape_channel():
 
 
 def test_retrieving_a_smeared_shg_trace_needs_the_kernel():
-    # A 6 fs pulse smeared by 1.5 fs: retrieved with the kernel the trace is fitted
+    # A 6 fs pulse smeared by 2.31 fs rms: retrieved with the kernel the trace is fitted
     # far better, and the pulse's duration recovered, than without it.
     import croak
     from croak.maths import fwhm
