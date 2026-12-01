@@ -57,6 +57,12 @@ from .focal import (  # noqa: E402 - see the x64 note above
 from .forward import quadrature_nodes_weights  # noqa: E402 - see the x64 note above
 from .interactions import get_interaction  # noqa: E402 - see the x64 note above
 from .maths import wlfreq  # noqa: E402 - see the x64 note above
+from .medium import (  # noqa: E402 - see the x64 note above
+    IsotropicSlab,
+    Medium,
+    MediumLike,
+    as_medium,
+)
 from .smearing import (  # noqa: E402 - see the x64 note above
     SmearingKernel,
     delay_frequency_grid,
@@ -129,6 +135,24 @@ def _smear_scale_pair(smear_scale) -> tuple[jnp.ndarray, jnp.ndarray]:
     return s[0], s[1]
 
 
+def _static_props(medium: Medium, omega, omega0, thickness, npoints, quadrature):
+    """``(input_prop, gate_prop, signal_prop, weights)`` for a fixed medium.
+
+    Propagation phase matrices ``(N, Q)`` in DFT-bin order: the field travels to
+    depth ``z_q``, the signal born there the rest of the path, which in a tilted
+    crystal is longer than the plate (:mod:`croak.crystals`).
+    """
+    prop = medium.propagation(omega, omega0, thickness)
+    nodes, weights = quadrature_nodes_weights(prop.path_length, npoints, quadrature)
+    beta_sig = np.fft.ifftshift(prop.beta_sig)
+    sig_amp = np.fft.ifftshift(prop.sig_amp)
+    input_prop, gate_prop = prop.arm_props(omega, nodes)
+    signal_prop = sig_amp[:, None] * np.exp(
+        1j * np.outer(beta_sig, prop.path_length - nodes)
+    )
+    return input_prop, gate_prop, signal_prop, weights
+
+
 class _SignalConstants:
     """Static problem geometry shared by the JAX forward signal and its adjoint.
 
@@ -142,6 +166,7 @@ class _SignalConstants:
         "n",
         "omega_bin",
         "input_prop",
+        "gate_prop",
         "signal_prop",
         "weights",
         "signal_map",
@@ -152,27 +177,20 @@ class _SignalConstants:
         self, omega, interaction, *, material, thickness, npoints, omega0, quadrature
     ):
         inter = get_interaction(interaction)
-        # Same physical guard as ForwardModel: a slab built at the fundamental
-        # cannot consistently propagate an SHG signal that lives near 2*omega0.
-        if material is not None and thickness and inter.omega0_scale != 1.0:
-            raise ValueError(
-                f"dispersive propagation is not supported for the "
-                f"{inter.name.upper()} interaction (its signal is not at the "
-                f"fundamental frequency); use a thin medium (material=None)"
-            )
         omega = np.asarray(omega, dtype=float)
+        medium = as_medium(material)
+        # Same guard and propagation as ForwardModel (croak.medium).
+        medium.check(inter, float(thickness), npoints, omega, omega0, quadrature)
         omega_bin = np.fft.ifftshift(omega)
-        beta = materials.beta(material, omega, omega0)
-        beta_bin = np.fft.ifftshift(beta)
-        nodes, weights = quadrature_nodes_weights(float(thickness), npoints, quadrature)
-        # Propagation phase matrices (N, Q), DFT-bin order — identical to ForwardModel.
-        input_prop = np.exp(1j * np.outer(beta_bin, nodes))
-        signal_prop = np.exp(1j * np.outer(beta_bin, float(thickness) - nodes))
+        input_prop, gate_prop, signal_prop, weights = _static_props(
+            medium, omega, omega0, float(thickness), npoints, quadrature
+        )
 
         self.inter = inter
         self.n = int(omega.size)
         self.omega_bin = jnp.asarray(omega_bin)
         self.input_prop = jnp.asarray(input_prop)
+        self.gate_prop = jnp.asarray(gate_prop)
         self.signal_prop = jnp.asarray(signal_prop)
         self.weights = jnp.asarray(weights)
         self.signal_map = _JAX_INTERACTIONS[inter.name]
@@ -193,7 +211,7 @@ def _signal_with_tape(
     phase = jnp.exp(1j * c.omega_bin * tau)
     # (N, Q) propagated input spectra for the test (undelayed) and gate (delayed)
     e0 = ew_bin[:, None] * c.input_prop
-    etau = (ew_bin * phase)[:, None] * c.input_prop
+    etau = (ew_bin * phase)[:, None] * c.gate_prop
     test = jnp.fft.fft(e0, axis=0)
     gate = jnp.fft.fft(etau, axis=0)
     sig = c.signal_map(test, gate)
@@ -226,7 +244,7 @@ def _adjoint(
     phase = jnp.exp(1j * c.omega_bin * tau)
     ew_bar_bin = (
         jnp.conj(c.input_prop) * e0_bar
-        + jnp.conj(phase[:, None] * c.input_prop) * etau_bar
+        + jnp.conj(phase[:, None] * c.gate_prop) * etau_bar
     ).sum(axis=1)
     return jnp.fft.fftshift(ew_bar_bin)
 
@@ -236,7 +254,7 @@ def make_signal_fn(
     delays: ArrayLike,
     interaction: str,
     *,
-    material: str | None = None,
+    material: MediumLike = None,
     thickness: float = 0.0,
     npoints: int = 1,
     omega0: float = 0.0,
@@ -289,7 +307,7 @@ def make_forward_adjoint_fns(
     delays: ArrayLike,
     interaction: str,
     *,
-    material: str | None = None,
+    material: MediumLike = None,
     thickness: float = 0.0,
     npoints: int = 1,
     omega0: float = 0.0,
@@ -350,7 +368,7 @@ def make_trace_fn(
     delays: ArrayLike,
     interaction: str,
     *,
-    material: str | None = None,
+    material: MediumLike = None,
     thickness: float = 0.0,
     npoints: int = 1,
     omega0: float = 0.0,
@@ -511,7 +529,7 @@ def make_param_trace_fn(
     *,
     depth_weight: ArrayLike | None = None,
     depth_node_phase: ArrayLike | None = None,
-    material: str | None = None,
+    material: MediumLike = None,
     thickness: float = 0.0,
     npoints: int = 1,
     omega0: float = 0.0,
@@ -647,15 +665,33 @@ def make_param_trace_fn(
             f"geometrical smearing is not supported for the {inter.name.upper()} "
             f"interaction; only PG (TG) and SD have the required three-arm form"
         )
-    # Same physical guard as the forward model: a slab built at the fundamental
-    # cannot consistently propagate a signal that lives away from omega0 (SHG).
-    if material is not None and thickness and inter.omega0_scale != 1.0:
-        raise ValueError(
-            f"dispersive propagation is not supported for the "
-            f"{inter.name.upper()} interaction (its signal is not at the "
-            f"fundamental frequency); use a thin medium (material=None)"
-        )
-    if fit_thickness and (material is None or thickness <= 0.0):
+    medium = as_medium(material)
+    # Same guard as the forward model: SHG needs a crystal (croak.medium).
+    medium.check(
+        inter, float(thickness), npoints, np.asarray(omega, float), omega0, quadrature
+    )
+    # The paths below that build on a single propagation constant (thickness
+    # fitting, the focal mixture, depth_transverse) take the isotropic slab only.
+    # They read the slab's material name; None (dispersionless) is refused by each
+    # where it needs a dispersive slab.
+    slab_name = medium.name if isinstance(medium, IsotropicSlab) else None
+    if not isinstance(medium, IsotropicSlab):
+        refused = [
+            name
+            for name, on in (
+                ("fit_thickness", fit_thickness),
+                ("focal", focal is not None),
+                ("depth_transverse", depth_transverse),
+            )
+            if on
+        ]
+        if refused:
+            raise ValueError(
+                f"the {type(medium).__name__} medium does not support "
+                f"{', '.join(refused)}: these are built for an isotropic slab's "
+                f"single propagation constant (PG/SD)"
+            )
+    if fit_thickness and (not medium.dispersive or thickness <= 0.0):
         raise ValueError(
             "fitting thickness requires a dispersive slab "
             "(material set and thickness > 0)"
@@ -690,7 +726,7 @@ def make_param_trace_fn(
 
     dw = None
     if depth_weight is not None:
-        if material is None or thickness <= 0.0:
+        if not medium.dispersive or thickness <= 0.0:
             raise ValueError(
                 "a generation envelope (depth_weight) requires a dispersive slab "
                 "(material set and thickness > 0)"
@@ -718,7 +754,7 @@ def make_param_trace_fn(
                 "footprint (a large chromatic hole, or a wide chromatic=False "
                 "k window) instead of collection=None"
             )
-        if material is None or thickness <= 0.0:
+        if slab_name is None or thickness <= 0.0:
             raise ValueError(
                 "depth_transverse requires a dispersive slab (material set and "
                 "thickness > 0): the phase accumulates over the remaining "
@@ -726,7 +762,7 @@ def make_param_trace_fn(
             )
         g_dt = _depth_phase_rate(
             focal.collection,
-            material,
+            slab_name,
             np.asarray(omega, dtype=float) + float(omega0),
         )
     # Depth-resolved mixture (fc-z): the mixture's EvolveSpec must agree with
@@ -747,7 +783,7 @@ def make_param_trace_fn(
                 "filter table is baked on the fixed-thickness depth nodes"
             )
         if (
-            material != ev.material
+            slab_name != ev.material
             or float(thickness) != ev.thickness
             or int(npoints) != ev.npoints
             or quadrature != ev.quadrature
@@ -760,25 +796,32 @@ def make_param_trace_fn(
                 f"must sit on the same depth nodes as the propagation phases"
             )
     omega = np.asarray(omega, dtype=float)
-    beta_bin_np = np.fft.ifftshift(materials.beta(material, omega, omega0))
     omega_bin = jnp.asarray(np.fft.ifftshift(omega))
-    beta_bin = jnp.asarray(beta_bin_np)
     signal_map = _JAX_INTERACTIONS[inter.name]
     delays_j = jnp.asarray(np.asarray(delays, dtype=float))
 
     if fit_thickness:
         # Normalised quadrature on [0, 1]; thickness scales the nodes/weights at
-        # call time, keeping the depth integral differentiable in L.
+        # call time, keeping the depth integral differentiable in L. An isotropic
+        # slab only (a crystal is refused above), so one beta serves both fields.
+        beta_bin = jnp.asarray(
+            np.fft.ifftshift(materials.beta(slab_name, omega, omega0))
+        )
         nodes0, weights0 = quadrature_nodes_weights(1.0, npoints, quadrature)
         xi = jnp.asarray(nodes0)
         w_hat = jnp.asarray(weights0)
 
         def props(thk: jnp.ndarray | float):
+            """``(input_prop, gate_prop, signal_prop, weights)`` at thickness ``thk``.
+
+            An isotropic slab: the gate arm's propagator is the test arm's.
+            """
             nodes = thk * xi
             input_prop = jnp.exp(1j * beta_bin[:, None] * nodes[None, :])
             signal_prop = jnp.exp(1j * beta_bin[:, None] * (thk - nodes)[None, :])
             weights = thk * w_hat
-            return input_prop, signal_prop, weights if dw is None else weights * dw
+            weights = weights if dw is None else weights * dw
+            return input_prop, input_prop, signal_prop, weights
 
         def depth_remaining(thk: jnp.ndarray | float) -> jnp.ndarray:
             """Remaining slab ``L - z_q`` per depth node, differentiable in ``L``."""
@@ -786,18 +829,24 @@ def make_param_trace_fn(
     else:
         # Thickness held fixed: bake the propagation matrices once, exactly as the
         # standard forward model (handles the thin single-node case).
-        nodes0, weights0 = quadrature_nodes_weights(
-            float(thickness), npoints, quadrature
+        input_np, gate_np, signal_np, weights0 = _static_props(
+            medium, omega, omega0, float(thickness), npoints, quadrature
         )
-        input_prop_c = jnp.asarray(np.exp(1j * np.outer(beta_bin_np, nodes0)))
-        signal_prop_c = jnp.asarray(
-            np.exp(1j * np.outer(beta_bin_np, float(thickness) - nodes0))
-        )
+        input_prop_c = jnp.asarray(input_np)
+        gate_prop_c = jnp.asarray(gate_np)
+        signal_prop_c = jnp.asarray(signal_np)
         weights_c = jnp.asarray(weights0) if dw is None else jnp.asarray(weights0) * dw
+        # depth_transverse only (refused for a crystal), so the path is the plate
+        nodes0, _ = quadrature_nodes_weights(float(thickness), npoints, quadrature)
         remaining_c = jnp.asarray(float(thickness) - np.asarray(nodes0))
 
         def props(thk: jnp.ndarray | float):
-            return input_prop_c, signal_prop_c, weights_c
+            """``(input_prop, gate_prop, signal_prop, weights)``, thickness fixed.
+
+            The gate arm's propagator differs from the test arm's for a crystal
+            crossed in its principal plane (the arms' delay drift).
+            """
+            return input_prop_c, gate_prop_c, signal_prop_c, weights_c
 
         def depth_remaining(thk: jnp.ndarray | float) -> jnp.ndarray:
             """Remaining slab ``L - z_q`` per depth node (thickness held fixed)."""
@@ -806,9 +855,9 @@ def make_param_trace_fn(
     def signal(ew, tau, thickness_v, tau0_v):
         ew_bin = jnp.fft.ifftshift(ew)
         phase = jnp.exp(1j * omega_bin * (tau - tau0_v))
-        input_prop, signal_prop, weights = props(thickness_v)
+        input_prop, gate_prop, signal_prop, weights = props(thickness_v)
         e0 = ew_bin[:, None] * input_prop
-        etau = (ew_bin * phase)[:, None] * input_prop
+        etau = (ew_bin * phase)[:, None] * gate_prop
         test = jnp.fft.fft(e0, axis=0)
         gate = jnp.fft.fft(etau, axis=0)
         sig = signal_map(test, gate)
@@ -915,7 +964,9 @@ def make_param_trace_fn(
                     the depth_transverse exit phase and the fc-z entrance-side
                     evolution compose orthogonally.
                     """
-                    input_prop, signal_prop, weights = props(thickness_v)
+                    # a slab only (a crystal is refused here), so the gate arm's
+                    # propagator is the test arm's
+                    input_prop, _, signal_prop, weights = props(thickness_v)
                     in_q = input_prop[:, iq]
                     fixed_shift, varying_base = inter.smeared_shifts(
                         tau - tau0_v - theta_k[k]
@@ -1004,7 +1055,9 @@ def make_param_trace_fn(
                 return jnp.einsum("djw,jw->dw", jnp.abs(s) ** 2, weight_sq).T
 
         def signal_focal(ew, tau, thickness_v, tau0_v, k):
-            input_prop, signal_prop, weights = props(thickness_v)
+            # a slab only (a crystal is refused here), so the gate arm's
+            # propagator is the test arm's
+            input_prop, _, signal_prop, weights = props(thickness_v)
             # theta translates the delay axis for this node.
             fixed_shift, varying_base = inter.smeared_shifts(tau - tau0_v - theta_k[k])
             if arm_filt_bin is None:
@@ -1087,7 +1140,9 @@ def make_param_trace_fn(
 
     def signal_smeared(ew, tau, thickness_v, tau0_v, scale_p):
         ew_bin = jnp.fft.ifftshift(ew)
-        input_prop, signal_prop, weights = props(thickness_v)
+        # a slab only (a crystal is refused here), so the gate arm's
+        # propagator is the test arm's
+        input_prop, _, signal_prop, weights = props(thickness_v)
         fixed_shift, varying_base = inter.smeared_shifts(tau - tau0_v)
         # (N, Q): the replica that does not move with p.
         fixed = jnp.fft.fft(
@@ -1142,7 +1197,7 @@ def maketrace_jax(
     ew: Complex,
     interaction: str,
     *,
-    material: str | None = None,
+    material: MediumLike = None,
     thickness: float = 0.0,
     npoints: int = 1,
     omega0: float = 0.0,

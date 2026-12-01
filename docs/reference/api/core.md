@@ -35,6 +35,38 @@ shows how the grid, pulse and trace functions fit together.
    :members:
 ```
 
+## Nonlinear medium
+
+The interface the forward models ask the medium through, the isotropic slab of PG
+and SD, and the conversion of a `material` argument. See
+[the medium](../../explanation/forward_model.md#the-medium).
+
+```{eval-rst}
+.. automodule:: croak.medium
+   :members:
+```
+
+## Nonlinear crystals
+
+Type I SHG in a uniaxial crystal: the propagation constants of the ordinary
+fundamentals and the extraordinary signal, the crystal's angle, and the depth
+resolution its phase mismatch needs. {class}`~croak.crystals.CrystalSetup` is a
+{class}`~croak.medium.Medium`.
+
+```{eval-rst}
+.. automodule:: croak.crystals
+   :members:
+```
+
+## Two-beam geometry
+
+The crossing beams of a non-collinear SHG FROG, the one source of their angle.
+
+```{eval-rst}
+.. automodule:: croak.geometry
+   :members:
+```
+
 ## Geometric smearing
 
 Mask geometry to smearing-kernel statistics for a non-collinear BOXCARS setup;
