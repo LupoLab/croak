@@ -393,3 +393,116 @@ def test_run_retrieval_can_leave_the_tilt_check_to_the_caller(monkeypatch):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         session_pipeline.run_retrieval(p, td, check_tilt=False)
+
+
+# -- the two beams' delay smearing (croak.smearing.shg_two_beam_kernel) ---------
+def test_beam_geometry_is_one_source_for_the_crystal_and_the_smearing():
+    from croak.session.pipeline import beam_geometry
+
+    p = RetrieveParams(beam_separation_mm=8.0, focal_f_mm=150.0, beam_diameter_mm=2.5)
+    geometry = beam_geometry(p)
+    assert geometry.beam_separation == pytest.approx(8e-3)
+    assert geometry.focal_length == pytest.approx(0.15)
+    assert geometry.beam_diameter == pytest.approx(2.5e-3)
+    assert crystal_setup(p).geometry == geometry
+    assert beam_geometry(RetrieveParams(beam_separation_mm=0.0)) is None
+
+
+def test_shg_smearing_kernel_is_the_two_beam_blur_at_the_pulse_wavelength():
+    from croak.session.pipeline import beam_geometry, pulse_wavelength, smearing_kernel
+    from croak.smearing import shg_two_beam_kernel
+
+    td = _td()
+    p = RetrieveParams(smearing=True, beam_separation_mm=10.0, beam_diameter_mm=2.0)
+    kernel = smearing_kernel(p, td)
+    assert kernel == shg_two_beam_kernel(beam_geometry(p), pulse_wavelength(td))
+    # the mask geometry's fixed multiplier does not apply to the two beams
+    scaled = smearing_kernel(RetrieveParams(**{**p.__dict__, "smear_scale": 0.5}), td)
+    assert scaled == kernel
+    # collinear beams have nothing to smear, and smearing off is off
+    assert (
+        smearing_kernel(RetrieveParams(smearing=True, beam_separation_mm=0.0), td)
+        is None
+    )
+    assert smearing_kernel(RetrieveParams(smearing=False), td) is None
+
+
+def test_pulse_wavelength_is_the_spectrum_centroid_else_the_carrier():
+    from croak.session.pipeline import pulse_wavelength
+
+    td = _td()
+    assert pulse_wavelength(td) == pytest.approx(800e-9, rel=1e-12, abs=0)
+    # a spectrum weighted to the blue moves the wavelength the kernel is taken at
+    omega_abs = td.grid.omega + W0
+    td.Iomega = np.exp(-(((omega_abs - 1.05 * W0) / (0.05 * W0)) ** 2))
+    centroid = np.sum(omega_abs * td.Iomega) / np.sum(td.Iomega)
+    assert pulse_wavelength(td) == pytest.approx(
+        2 * np.pi * 299792458.0 / centroid, rel=1e-12, abs=0
+    )
+    assert pulse_wavelength(td) < 780e-9
+    td.Iomega = np.zeros_like(td.Iomega)  # an empty spectrum: the carrier
+    assert pulse_wavelength(td) == pytest.approx(800e-9, rel=1e-12, abs=0)
+
+
+def test_collinear_shg_with_a_smearing_fit_does_not_fit_a_missing_kernel(monkeypatch):
+    from croak.session.pipeline import fits_smearing, smearing_kernel
+
+    captured: dict = {}
+
+    def _fake(td, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(spectrum=np.ones(64))
+
+    monkeypatch.setattr(session_pipeline, "retrieve_from_tracedata", _fake)
+    p = RetrieveParams(
+        solver="lbfgs-ad",
+        smearing=True,
+        fit_smearing=True,
+        fit_smearing_split=True,
+        beam_separation_mm=0.0,
+    )
+    td = _td()
+    assert smearing_kernel(p, td) is None
+    assert fits_smearing(p, None) is False
+    session_pipeline.run_retrieval(p, td)
+    assert captured["smearing"] is None
+    assert captured["fit_smearing"] is False and captured["fit_smearing_split"] is False
+    for kwargs in (bootstrap_solver_kwargs(p, td), covariance_kwargs(p, td)):
+        assert kwargs["fit_smearing"] is False
+
+
+def test_retrieval_and_uncertainty_use_one_shg_kernel_whatever_the_frame(monkeypatch):
+    # The review of #38: run_retrieval built the kernel after the spectrum frame
+    # reweighted the spectrum, which moves its centroid and so the kernel's
+    # wavelength, while the uncertainty and the GUI took the trace as measured.
+    from croak.session.pipeline import smearing_kernel
+
+    captured: dict = {}
+
+    def _fake(td, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(spectrum=np.ones(64))
+
+    def _frame(p, td):
+        # the frame's effect that matters here: a spectrum weighted to the red
+        omega_abs = td.grid.omega + td.omega0_pulse
+        return SimpleNamespace(**{**td.__dict__, "Iomega": W0 / omega_abs})
+
+    monkeypatch.setattr(session_pipeline, "retrieve_from_tracedata", _fake)
+    monkeypatch.setattr(session_pipeline, "apply_spectrum_frame", _frame)
+    p = RetrieveParams(
+        solver="lbfgs-ad",
+        smearing=True,
+        beam_separation_mm=10.0,
+        spectrum_frame_p=1.0,
+    )
+    td = _td()
+    td.Iomega = np.ones(64)
+    session_pipeline.run_retrieval(p, td)
+    kernel = smearing_kernel(p, td)
+    assert kernel is not None
+    assert captured["smearing"] == kernel
+    assert bootstrap_solver_kwargs(p, td)["smearing"] == kernel
+    assert covariance_kwargs(p, td)["smearing"] == kernel
+    # and the framed spectrum would have given another width
+    assert smearing_kernel(p, _frame(p, td)) != kernel

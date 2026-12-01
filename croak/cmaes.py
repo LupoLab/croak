@@ -48,7 +48,7 @@ from .focal import FocalMixture
 from .forward_jax import make_param_trace_fn
 from .medium import MediumLike
 from .result import RetrievalResult
-from .smearing import SmearingKernel
+from .smearing import SmearingKernel, check_split_fit
 from .solver import (
     Retriever,
     assemble_result,
@@ -198,9 +198,10 @@ class CMAES(Retriever):
     material, thickness, npoints, omega0, quadrature
         Forward-model options shared with the gradient solvers.
     smearing : SmearingKernel or None, optional
-        Geometric time-smearing kernel of a non-collinear BOXCARS geometry
-        (default ``None`` = off). PG (TG) and SD only. See :mod:`croak.smearing`
-        and :doc:`/howto/geometric_smearing`.
+        Geometric time-smearing kernel of a non-collinear geometry (default
+        ``None`` = off): a BOXCARS kernel for PG (TG) and SD, or the two-beam
+        kernel for SHG (:func:`~croak.smearing.shg_two_beam_kernel`). See
+        :mod:`croak.smearing` and :doc:`/howto/geometric_smearing`.
     reg_amp, reg_phase, reg_spectrum, spectrum_target
         Smoothness / spectral-match regularisation weights, identical to the
         gradient solvers (see :class:`croak.lbfgs_ad.LBFGSAD`). The penalties are
@@ -361,6 +362,7 @@ class CMAES(Retriever):
         scale_tau = (
             float(np.median(np.abs(np.diff(delays)))) if delays.size > 1 else 1.0
         )
+        check_split_fit(self.smearing, self.fit_smearing_split)
         spec = ExtraParamSpec(
             fit_thickness=self.fit_thickness,
             thickness0=self.thickness,

@@ -451,11 +451,16 @@ shows `ε(Iₜ)` alone rather than a number derived from something else.
 replaced by *Nonlinear crystal* (the crystal, its thickness, cut angle,
 phase-matched wavelength or external tilt, the polarisation relative to the
 crossing plane and the delayed beam's side) and *Beam geometry* (the beam
-separation and focal length that set the crossing angle), with a read-out of the
-internal angle, the tilt, the path and the depth nodes
+separation and focal length that set the crossing angle, and the beams' diameter
+and the switch for the two beams' delay smearing), with read-outs of the
+internal angle, the tilt, the path, the depth nodes and the smearing width
 ([SHG with a thick crystal](shg_crystal.md)). With the crystal on, *Fit medium
-thickness* is unticked and greyed out: a crystal's thickness is not fitted yet. *Geometrical smearing*
-models the tilted-pulse-front temporal blur of a non-collinear BOXCARS setup
+thickness* is unticked and greyed out: a crystal's thickness is not fitted yet.
+The smearing switch is one setting shown in both groups, but PG/SD build the
+kernel from the mask and SHG from the beams, so when the trace changes between
+SHG and PG/SD a ticked switch is turned off, with a notice (as the focal
+mixture is when SHG data is loaded): tick it again once its own settings are entered.
+*Geometrical smearing* models the tilted-pulse-front temporal blur of a non-collinear BOXCARS setup
 from the mask hole diameter and edge-to-edge spacing, with the resulting delay
 width shown — and editable, which back-computes the spacing. Both sections grey
 out for solvers that cannot use them; smearing needs one of the autodiff

@@ -35,9 +35,10 @@ class TwoBeamGeometry:
         Focal length of the focusing optic (m), ``> 0``.
     beam_diameter : float or None, optional
         1/e² intensity diameter of each (Gaussian) beam at the focusing optic (m),
-        ``> 0``. It is for the two-beam delay-smearing kernel, which is not yet
-        part of croak: no model reads it so far. ``None`` (default) when smearing
-        is not modelled.
+        ``> 0``. Only the two-beam delay-smearing kernel reads it
+        (:func:`croak.smearing.shg_two_beam_kernel`, which needs it); the crystal's
+        phase matching does not. ``None`` (default) when smearing is not
+        modelled.
 
     Raises
     ------

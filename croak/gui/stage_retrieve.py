@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import time
+from typing import TYPE_CHECKING
 
 import numpy as np
 from PySide6.QtCore import QTimer
@@ -21,7 +22,6 @@ from PySide6.QtWidgets import (
 
 from .. import crystals, materials, plotting, smearing
 from ..constants import C
-from ..geometry import TwoBeamGeometry
 from ..plotting.screen import convergence_view
 from ..processing import (
     ProcessedResult,
@@ -33,8 +33,10 @@ from ..processing import (
 from ..retrieve import ALGORITHMS, algorithm_params
 from ..session.params import reg_defaults, reg_family
 from ..session.pipeline import (
+    beam_geometry,
     crystal_setup,
     extra_param_centres,
+    pulse_wavelength,
     retrieval_npoints,
     smearing_kernel,
 )
@@ -47,6 +49,9 @@ from .retrieval_views import RetrievalPanels
 from .view_panel import ViewPanel
 from .widgets import SciSpinBox
 from .worker import RetrievalWorker
+
+if TYPE_CHECKING:
+    from ..preprocess import TraceData
 
 #: The height of the numbers and convergence strip under the plots (logical px).
 _STRIP_HEIGHT = 150
@@ -271,6 +276,18 @@ class StageRetrieve(RunControls, Stage):
                     "Focal length of the optic that crosses the beams (the same "
                     "value as the focal mixture's).",
                 ),
+                (
+                    "Beam diameter (mm)",
+                    "1/e² diameter of each beam at the focusing optic. It sets the "
+                    "focal spot, across which the two beams' relative delay varies: "
+                    "the delay smearing (read-out below).",
+                ),
+                (
+                    "Model the delay smearing",
+                    "Blur the model trace along delay by the spread of the two "
+                    "beams' relative delay across the focus (Gaussian beams, the "
+                    "signal collected over the whole beam). Autodiff solvers only.",
+                ),
             ],
         ),
         (
@@ -435,6 +452,9 @@ class StageRetrieve(RunControls, Stage):
         self._worker = None
         self._base_result = None  # unfiltered retrieval, for post-filter toggles
         self._elapsed = None  # wall-clock time of the last retrieval (s)
+        # The interaction of the last trace shown, to tell when the trace changes
+        # kind (_switch_off_carried_models); none yet.
+        self._shown_interaction: str | None = None
         # Last regularisation weights used with each solver family, so switching
         # solver to compare and back does not throw away hand-tuned values. The
         # families are kept apart because the same number does not mean the same
@@ -581,7 +601,6 @@ class StageRetrieve(RunControls, Stage):
         form.addRow("Npoints", self.npoints_spin)
         self.controls.addWidget(box)
         self._build_crystal_groups()
-        self._update_medium_groups()
 
         self.smear_box, form = group("Geometrical smearing")
         box = self.smear_box
@@ -975,6 +994,8 @@ class StageRetrieve(RunControls, Stage):
         self.set_plot_area(self.pages, strip)
         self._update_extras_readout(None)
 
+        # every group exists now: show the slab or the crystal (none loaded yet)
+        self._update_medium_groups()
         self.apply_help()
         # Remember the Retrieve combo's help tooltip so the B-spline lock can
         # swap in an explanation and restore it afterwards.
@@ -1125,7 +1146,21 @@ class StageRetrieve(RunControls, Stage):
             1, 10000, p.focal_f_mm, self._on_geometry_f_changed, decimals=1
         )
         form.addRow("Focal length (mm)", self.geometry_f_spin)
+        self.beam_diameter_spin = dspin(
+            0.01,
+            100,
+            p.beam_diameter_mm,
+            self._crystal_setter("beam_diameter_mm", float),
+            decimals=2,
+            step=0.1,
+        )
+        form.addRow("Beam diameter (mm)", self.beam_diameter_spin)
+        self.shg_smearing_check = check(
+            "Model the delay smearing", p.smearing, self._on_shg_smearing_changed
+        )
+        form.addRow(self.shg_smearing_check)
         self.geometry_readout = QLabel()
+        self.geometry_readout.setWordWrap(True)
         form.addRow(self.geometry_readout)
         self.controls.addWidget(self.geometry_box)
 
@@ -1165,6 +1200,15 @@ class StageRetrieve(RunControls, Stage):
         self.focal_f_spin.blockSignals(False)
         self._refresh_crystal()
 
+    def _on_shg_smearing_changed(self, value) -> None:
+        self._on_smearing_changed(value)
+        self._refresh_crystal()
+
+    def _gate_shg_smearing(self, params: set[str]) -> None:
+        """Enable SHG smearing for crossing beams and a solver (``params``) for it."""
+        crossing = self.state.retrieve.beam_separation_mm > 0
+        self.shg_smearing_check.setEnabled(crossing and "smearing" in params)
+
     def _on_focal_f_changed(self, value: float) -> None:
         self.state.retrieve.focal_f_mm = float(value)
         self.geometry_f_spin.blockSignals(True)
@@ -1181,8 +1225,11 @@ class StageRetrieve(RunControls, Stage):
         shg = self._is_shg()
         # set_applicable, so that a search in the form does not bring them back
         self.disp_box.set_applicable(not shg)
+        self.smear_box.set_applicable(not shg)  # SHG's smearing is in Beam geometry
+        self.focal_box.set_applicable(not shg)  # the focal mixture is PG/SD's
         self.crystal_box.set_applicable(shg)
         self.geometry_box.set_applicable(shg)
+        self._switch_off_carried_models(shg)
         if shg:
             # thickness, focal length and the switch are shared with the slab and
             # the focal mixture, which may have changed them
@@ -1190,14 +1237,53 @@ class StageRetrieve(RunControls, Stage):
             for spinbox, value in (
                 (self.crystal_thickness_spin, p.thickness_um),
                 (self.geometry_f_spin, p.focal_f_mm),
+                (self.beam_diameter_spin, p.beam_diameter_mm),
             ):
                 spinbox.blockSignals(True)
                 spinbox.setValue(value)
                 spinbox.blockSignals(False)
-            self.crystal_check.blockSignals(True)
-            self.crystal_check.setChecked(p.dispersive)
-            self.crystal_check.blockSignals(False)
+            for checkbox, flag in (
+                (self.crystal_check, p.dispersive),
+                (self.shg_smearing_check, p.smearing),
+            ):
+                checkbox.blockSignals(True)
+                checkbox.setChecked(flag)
+                checkbox.blockSignals(False)
             self._refresh_crystal()
+
+    def _switch_off_carried_models(self, shg: bool) -> None:
+        """Switch off a model set up for the other kind of trace, and say so.
+
+        The focal mixture is PG/SD's: left on for SHG data it would fail the
+        run, and its box is hidden. The smearing switch is shared, but PG/SD
+        build the kernel from the mask and SHG from the beams, so a switch
+        carried from one kind of trace to the other would model a blur from
+        settings the user never entered for it: it is switched off when the
+        trace changes kind (with no trace, the PG/SD group is the one shown).
+        """
+        td = self.state.tracedata
+        if td is None:
+            return  # keep the last trace's kind until the next one arrives
+        was_shg = self._shown_interaction == "shg"
+        self._shown_interaction = td.interaction
+        p = self.state.retrieve
+        if shg and p.focal:
+            self.focal_check.setChecked(False)
+            self.set_status(
+                "The focal mixture is for PG/SD; switched off for this SHG trace.",
+                "warn",
+            )
+        if p.smearing and shg != was_shg:
+            self._on_smearing_changed(False)
+            self.set_status(
+                "The smearing was set up for SHG's beams; switched off for this "
+                "PG/SD trace (set the mask under Geometrical smearing)."
+                if was_shg
+                else "The smearing was set up for a PG/SD mask; switched off for "
+                "this SHG trace (tick Model the delay smearing under Beam "
+                "geometry to model the two beams' blur).",
+                "warn",
+            )
 
     def _refresh_crystal(self) -> None:
         """Enable the controls the settings use and describe the crystal they give.
@@ -1205,7 +1291,8 @@ class StageRetrieve(RunControls, Stage):
         Only while the crystal groups are shown (SHG data); showing them refreshes
         them.
         """
-        if not self._is_shg():
+        td = self.state.tracedata
+        if td is None or td.interaction != "shg":
             return
         p = self.state.retrieve
         tilt_mode = p.angle_mode == "tilt"
@@ -1216,20 +1303,25 @@ class StageRetrieve(RunControls, Stage):
         self.delayed_beam_combo.setEnabled(
             crossing and p.polarization == "perpendicular"
         )
-        self.geometry_readout.setText(self._geometry_summary())
+        self._update_solver_caps()  # the smearing controls depend on the beams
+        self.geometry_readout.setText(self._geometry_summary(td))
         self.crystal_readout.setText(self._crystal_summary())
 
-    def _geometry_summary(self) -> str:
-        """Describe the beams' crossing the settings give, or why they give none."""
-        p = self.state.retrieve
-        if p.beam_separation_mm <= 0:
-            return "Collinear beams"
+    def _geometry_summary(self, td: TraceData) -> str:
+        """Describe the beams' crossing and delay smearing, or why there are none."""
         try:
-            geometry = TwoBeamGeometry(p.beam_separation_mm * 1e-3, p.focal_f_mm * 1e-3)
+            geometry = beam_geometry(self.state.retrieve)
         except ValueError as err:
             return f"No valid geometry: {err}"
+        if geometry is None:
+            return "Collinear beams: no delay smearing"
+        # the same kernel the run builds (session.pipeline.smearing_kernel)
+        kernel = smearing.shg_two_beam_kernel(geometry, pulse_wavelength(td))
+        alpha = math.degrees(geometry.crossing_half_angle)
         return (
-            f"Crossing half-angle α = {math.degrees(geometry.crossing_half_angle):.3f}°"
+            f"Crossing half-angle α = {alpha:.3f}°\n"
+            f"Delay smearing σ = {kernel.sigma_delta * 1e15:.2f} fs rms "
+            f"({kernel.delay_fwhm * 1e15:.2f} fs FWHM)"
         )
 
     def _crystal_summary(self) -> str:
@@ -1318,6 +1410,12 @@ class StageRetrieve(RunControls, Stage):
     def _on_smearing_changed(self, value):
         # Fitting the smearing width is only available once the kernel is modelled.
         self.state.retrieve.smearing = bool(value)
+        # one switch shown in two groups (the mask's for PG/SD, Beam geometry's
+        # for SHG): keep both boxes in step whichever changed it
+        for box in (self.smearing_check, self.shg_smearing_check):
+            box.blockSignals(True)
+            box.setChecked(bool(value))
+            box.blockSignals(False)
         # The reduced kernel and the explicit focal mixture are two models of
         # the same physics — never both. Enabling one disarms the other.
         if bool(value) and self.state.retrieve.focal:
@@ -1327,7 +1425,7 @@ class StageRetrieve(RunControls, Stage):
     def _on_focal_changed(self, value):
         self.state.retrieve.focal = bool(value)
         if bool(value) and self.state.retrieve.smearing:
-            self.smearing_check.setChecked(False)
+            self._on_smearing_changed(False)
         self._update_solver_caps()
 
     def _on_collection_changed(self, value):
@@ -1402,19 +1500,19 @@ class StageRetrieve(RunControls, Stage):
     def _refresh_smear_sigma(self) -> None:
         """Recompute and display σ from the current geometry, signal-safe."""
         p = self.state.retrieve
-        try:
-            sigma_fs = (
-                smearing.square_boxcars_delay_width(
-                    self._smear_interaction(),
-                    hole_diameter=p.smear_hole_diameter_mm * 1e-3,
-                    hole_spacing=p.smear_hole_spacing_mm * 1e-3,
-                    wavelength=self._smear_wavelength(),
-                )
-                * 1e15
-            )
-        except ValueError:
-            # SHG has no three-arm form; leave the displayed width alone.
+        if self._smear_interaction() == "shg":
+            # the mask geometry describes PG/SD's three arms; SHG's two beams are
+            # in Beam geometry, which shows their width
             return
+        sigma_fs = (
+            smearing.square_boxcars_delay_width(
+                self._smear_interaction(),
+                hole_diameter=p.smear_hole_diameter_mm * 1e-3,
+                hole_spacing=p.smear_hole_spacing_mm * 1e-3,
+                wavelength=self._smear_wavelength(),
+            )
+            * 1e15
+        )
         p.smear_sigma_delay_fs = sigma_fs
         self.smear_sigma_spin.blockSignals(True)
         self.smear_sigma_spin.setValue(sigma_fs)
@@ -1543,6 +1641,7 @@ class StageRetrieve(RunControls, Stage):
         # Capability comes from the constructor signature, so this follows
         # automatically.
         self.smear_box.setEnabled("smearing" in params)
+        self._gate_shg_smearing(params)
         # The explicit chromatic focal mixture rides the same capability
         # mechanism: only solvers whose constructors take `focal` can model it.
         self.focal_box.setEnabled("focal" in params)
@@ -1566,9 +1665,11 @@ class StageRetrieve(RunControls, Stage):
             has_fit_thickness and self.state.retrieve.dispersive and not crystal
         )
         self.fit_tau0_check.setEnabled(has_fit_tau0)
-        self.fit_smearing_check.setEnabled(
-            has_fit_smearing and self.state.retrieve.smearing
+        # the width needs a kernel: for SHG, crossing beams
+        has_kernel = self.state.retrieve.smearing and (
+            not self._is_shg() or self.state.retrieve.beam_separation_mm > 0
         )
+        self.fit_smearing_check.setEnabled(has_fit_smearing and has_kernel)
         # Two-phase polish is a local-solver option; the global cma-es frees the
         # extras from the start, so it has no `polish` argument.
         self.polish_check.setEnabled(
@@ -1696,6 +1797,8 @@ class StageRetrieve(RunControls, Stage):
             self.delayed_beam_combo: _label(_DELAYED_BEAMS, p.delayed_beam),
             self.separation_spin: p.beam_separation_mm,
             self.geometry_f_spin: p.focal_f_mm,
+            self.beam_diameter_spin: p.beam_diameter_mm,
+            self.shg_smearing_check: p.smearing,
         }
         for w, val in values.items():
             w.blockSignals(True)
@@ -1989,15 +2092,11 @@ class StageRetrieve(RunControls, Stage):
     def _smear_width_fs(self, smear_scale: float, td) -> float | None:
         """The modelled smearing delay width (fs) at ``smear_scale``, or ``None``.
 
-        ``None`` when there is no kernel to measure — smearing switched off, or an
-        SHG trace, which has no three-arm form and so no smearing model at all — so
-        the read-out can fall back to reporting the bare multiplier or nothing.
+        ``None`` when there is no kernel to measure (smearing switched off, or
+        collinear SHG beams), so the read-out can fall back to reporting the bare
+        multiplier or nothing.
         """
-        try:
-            kernel = smearing_kernel(self.state.retrieve, td)
-        except ValueError:
-            # SHG: square_boxcars_kernel refuses, and rightly so.
-            return None
+        kernel = smearing_kernel(self.state.retrieve, td)
         if kernel is None:
             return None
         return kernel.sigma_delta * smear_scale / 1e-15

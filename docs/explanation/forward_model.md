@@ -414,7 +414,7 @@ how it is cross-checked against automatic differentiation.
 ## Geometric smearing
 
 The equations above evaluate the polarisation at a *single* transverse point. In a
-non-collinear BOXCARS geometry that is not quite what a spectrometer sees: the
+non-collinear geometry that is not quite what a spectrometer sees. In BOXCARS the
 three input beams arrive at the interaction plane with tilted pulse fronts, so
 their relative arrival times vary linearly across the focal spot, and the detector
 integrates over that spread. {mod}`croak.smearing` puts that instrument response
@@ -442,6 +442,18 @@ translation of the delay axis**, so integrating over it is a convolution along
 $\tau$, applied once to the finished trace. Both are linear in $\mathbf r$, so with
 an isotropic Gaussian focal weight the pair $(p,\delta)$ is jointly Gaussian —
 which is all {class}`~croak.smearing.SmearingKernel` stores.
+
+**Two beams (SHG).** An SHG FROG crosses two beams, not three, so its signal
+$E(t)\,E(t-\tau+\delta)$ has one combination of arrival times, the relative
+delay $\delta$, and no $p$. The smeared trace is then the unsmeared one
+convolved along $\tau$ with the distribution of $\delta$: a
+{class}`~croak.smearing.SmearingKernel` with `sigma_p = 0` and one node, whose
+width {func}`~croak.smearing.shg_two_beam_kernel` derives from the beams'
+diameter, separation and focal length, weighting the focus by the product of the
+two beams' intensities. Each arm keeps its own propagator, so the same
+convolution applies through a crystal ([two-beam SHG](../howto/geometric_smearing.md#two-beam-shg)).
+Any other interaction has no smearing form, and a kernel for it is refused
+({func}`~croak.smearing.check_kernel`).
 
 ### Kernel width from the mask
 

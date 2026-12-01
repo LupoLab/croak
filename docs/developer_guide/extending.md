@@ -40,13 +40,19 @@ Implement and test that path before advertising support in AD solvers. Automatic
 differentiation can differentiate a JAX kernel once it is expressed there; it
 cannot infer the implementation from an arbitrary NumPy subclass.
 
-To support [geometric smearing](../explanation/forward_model.md#geometric-smearing) as well, add
-{meth}`~croak.interactions.Interaction.smeared_shifts` and
-{meth}`~croak.interactions.Interaction.smeared_signal`: the same signal written as a
-product of *three* separately shifted replicas, because the factors that coincide
-in the 1-D model acquire different arrival times across the focal spot. PG and SD
-implement them; a geometry without a three-arm form (SHG) simply does not, and the
-forward model raises if a kernel is supplied.
+[Geometric smearing](../explanation/forward_model.md#geometric-smearing) is
+modelled for three interactions only. PG and SD write their signal as a product
+of *three* separately shifted replicas
+({meth}`~croak.interactions.Interaction.smeared_shifts` and
+{meth}`~croak.interactions.Interaction.smeared_signal`), because the factors that
+coincide in the 1-D model acquire different arrival times across the focal spot.
+SHG has two beams, so its smearing is a pure delay blur with no shape parameter
+({func}`~croak.smearing.shg_two_beam_kernel`). Both forward models refuse a kernel
+for any other interaction, a new one included, with a `ValueError` from
+{func}`~croak.smearing.check_kernel`. Supporting smearing for a new interaction
+means deriving its form for the beam geometry, implementing it in both forward
+models (the JAX one dispatches by name), adding the name to `check_kernel`, and
+testing it against an independent average over the focus.
 
 
 ## Media
