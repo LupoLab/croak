@@ -18,6 +18,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from .forward import ForwardModel
+from .medium import MediumLike
 from .metrics import compute_mu, compute_mu_per_freq
 from .pulses import ArrayPulse
 from .result import RetrievalResult
@@ -42,8 +43,11 @@ class LBFGS(Retriever):
     ----------
     maxiters : int, optional
         Maximum number of objective evaluations (default ``300``).
-    material : str or None, optional
-        Dispersive slab material; ``None`` (default) is a thin medium.
+    material : str, Medium or None, optional
+        What the fields propagate through (:data:`croak.medium.MediumLike`): a
+        dispersive slab's material name (PG, SD), a medium such as the nonlinear
+        crystal for SHG (:class:`croak.crystals.CrystalSetup`), or ``None``
+        (default), a thin medium.
     thickness : float, optional
         Slab thickness (m).
     npoints : int, optional
@@ -90,7 +94,7 @@ class LBFGS(Retriever):
         self,
         *,
         maxiters: int = 300,
-        material: str | None = None,
+        material: MediumLike = None,
         thickness: float = 0.0,
         npoints: int = 20,
         omega0: float = 0.0,

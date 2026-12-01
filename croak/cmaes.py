@@ -46,6 +46,7 @@ from ._jax_pulse import (
 )
 from .focal import FocalMixture
 from .forward_jax import make_param_trace_fn
+from .medium import MediumLike
 from .result import RetrievalResult
 from .smearing import SmearingKernel
 from .solver import (
@@ -261,7 +262,7 @@ class CMAES(Retriever):
         strategy: str = "cma",
         popsize: int = 0,
         std_init: float = 0.5,
-        material: str | None = None,
+        material: MediumLike = None,
         thickness: float = 0.0,
         npoints: int = 20,
         omega0: float = 0.0,

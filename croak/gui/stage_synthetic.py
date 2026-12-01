@@ -1,7 +1,8 @@
 """Generate-synthetic-trace panel.
 
 Builds a known pulse (Gaussian or sech², with GDD/TOD/FOD and optional material
-dispersion), simulates a FROG measurement of it on a user-chosen wavelength ×
+dispersion), simulates a FROG measurement of it (for SHG optionally through the
+nonlinear crystal the Retrieve stage describes) on a user-chosen wavelength ×
 delay sampling, previews the pulse and trace live, and then hands the synthetic
 "measurement" into the normal preprocess → retrieve pipeline (so the retriever
 rediscovers the pulse). The internal computation grid is chosen automatically to
@@ -18,7 +19,7 @@ import math
 
 import numpy as np
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QGridLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QLabel, QWidget
 
 from .. import dispersion
 from ..constants import C
@@ -29,6 +30,7 @@ from ..materials import MATERIALS
 from ..plotting.screen import pulse_field_views, raw_trace_map
 from ..processing import TruthPulse
 from ..pulses import gaussian_pulse, sech_pulse
+from ..session.pipeline import crystal_setup
 from .base import Stage
 from .controls import (
     add_wide_row,
@@ -47,6 +49,15 @@ _GDD_RANGE = (-10000.0, 10000.0)
 _TOD_RANGE = (-100000.0, 100000.0)
 _FOD_RANGE = (-1000000.0, 1000000.0)
 _SHAPES = ["Gaussian", "Sech²"]
+
+#: The live preview of a trace through the crystal runs on a grid this many times
+#: coarser in time (the same window, every fourth sample). The crystal model's
+#: cost grows as the grid's points times the depth nodes, and the nodes grow with
+#: the grid's frequency span, so this cuts it about 16-fold (5.5 s to 0.11 s for
+#: 1000 µm of BBO with a 10 fs pulse). The auto-sized grid samples the pulse 24
+#: times per FWHM, so a sixth of that still holds its spectrum; Continue
+#: generates the trace on the full grid.
+CRYSTAL_PREVIEW_COARSENING = 4
 
 
 class StageSynthetic(Stage):
@@ -158,6 +169,27 @@ class StageSynthetic(Stage):
         add_wide_row(form, "thickness (mm)", self.thickness)
         self.controls.addWidget(box)
 
+        # -- SHG crystal ------------------------------------------------
+        # The crystal itself (its cut, angle, polarisation and the beams' crossing)
+        # is the one the Retrieve stage describes, so a trace made here and its
+        # retrieval share one description; only the thickness is set here.
+        self.crystal_box, form = group("SHG crystal")
+        self.use_crystal = check("Generate through the crystal", False, self._changed)
+        form.addRow(self.use_crystal)
+        self.crystal_thickness = ValueControl(
+            0.0, 1000.0, 20.0, decimals=1, step=1.0, slider_scale=1.0
+        )
+        self.crystal_thickness.changed.connect(self._changed)
+        add_wide_row(form, "thickness (µm)", self.crystal_thickness)
+        note = QLabel(
+            "Crystal, angle, polarisation and beam geometry as set in the "
+            "Retrieve stage."
+        )
+        note.setWordWrap(True)
+        form.addRow(note)
+        self.controls.addWidget(self.crystal_box)
+        self.crystal_box.setEnabled(self.interaction.currentText() == "shg")
+
         # -- Noise ------------------------------------------------------
         box, form = group("Noise (optional)")
         self.noise_add = ValueControl(
@@ -243,6 +275,7 @@ class StageSynthetic(Stage):
         # the SHG fundamental sits at 2× the signal wavelength, so a mirrored
         # spectrum window must follow the interaction's omega0 scaling.
         self._sync_spec_mirror()
+        self.crystal_box.setEnabled(self.interaction.currentText() == "shg")
         self._changed()
 
     def _on_delay(self, lo, hi):
@@ -362,9 +395,12 @@ class StageSynthetic(Stage):
         n = int(min(max(n, 256), 8192))
         return Grid(n, dt=dt)
 
-    def _pulse(self):
+    def _pulse(self, preview: bool = False):
         fwhm, omega0, gdd, tod, fod, mats = self._coeffs()
         grid = self._build_grid(fwhm, gdd)
+        if preview and self._crystal_on():
+            k = CRYSTAL_PREVIEW_COARSENING
+            grid = Grid(grid.n // k, dt=grid.dt * k)
         if self.shape.currentText().startswith("Gauss"):
             ew = gaussian_pulse(grid, fwhm)
         else:
@@ -410,7 +446,9 @@ class StageSynthetic(Stage):
         """
         delays = self._delays()
         interaction = self.interaction.currentText()
-        trace = maketrace(grid.omega, delays, ew, interaction)  # (Nomega, Ndelay)
+        trace = maketrace(  # (Nomega, Ndelay)
+            grid.omega, delays, ew, interaction, **self._crystal_kwargs(grid, omega0)
+        )
         scale = get_interaction(interaction).omega0_scale
         omega_abs = grid.omega + omega0 * scale
         pos = omega_abs > 0
@@ -418,6 +456,27 @@ class StageSynthetic(Stage):
         T = trace[pos]
         order = np.argsort(lam)
         return lam[order], delays, T[order]
+
+    def _crystal_on(self) -> bool:
+        """Whether the trace is generated through a crystal of non-zero thickness."""
+        return (
+            self.interaction.currentText() == "shg"
+            and self.use_crystal.isChecked()
+            and self.crystal_thickness.value() > 0
+        )
+
+    def _crystal_kwargs(self, grid, omega0) -> dict:
+        """The forward model's crystal keywords, or none for a thin medium."""
+        if not self._crystal_on():
+            return {}
+        thickness = self.crystal_thickness.value() * 1e-6
+        setup = crystal_setup(self.state.retrieve)
+        return {
+            "material": setup,
+            "thickness": thickness,
+            "npoints": setup.depth_points(grid.omega, omega0, thickness),
+            "omega0": omega0,
+        }
 
     def _add_noise(self, trace):
         add = self.noise_add.value()
@@ -438,7 +497,7 @@ class StageSynthetic(Stage):
     # -- preview ------------------------------------------------------------
     def _recompute(self):
         try:
-            grid, ew, omega0 = self._pulse()
+            grid, ew, omega0 = self._pulse(preview=True)
             lam_sig, delays, trace = self._signal_trace(grid, ew, omega0)
         except Exception as exc:
             self.set_status(f"Generation failed: {exc}")

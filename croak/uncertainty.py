@@ -36,6 +36,7 @@ from .forward import maketrace
 from .grid import Grid
 from .maths import fwhm as _fwhm
 from .maths import wlfreq
+from .medium import MediumLike, as_medium
 from .metrics import frog_error
 from .processing import oversample, shiftnorm
 from .pulses import gaussian_pulse, sech_pulse
@@ -824,7 +825,7 @@ def thickness_bootstrap(
     *,
     central_thickness: float,
     thickness_sigma: float,
-    material: str,
+    material: MediumLike,
     n_resamples: int = 300,
     warm_start: bool = True,
     rng: np.random.Generator | None = None,
@@ -875,9 +876,15 @@ def thickness_bootstrap(
     thickness_sigma : float
         Standard deviation :math:`\sigma_L` of the thickness prior in **metres**
         (``>= 0``; ``0`` gives a degenerate, zero-width distribution).
-    material : str
-        Substrate material name (e.g. ``"SiO2"``), as accepted by
-        :func:`croak.materials.refractive_index`.
+    material : str or Medium
+        The dispersive medium (:data:`croak.medium.MediumLike`): a substrate
+        material name (e.g. ``"SiO2"``), as accepted by
+        :func:`croak.materials.refractive_index`, or a medium such as the
+        nonlinear crystal of an SHG retrieval
+        (:class:`croak.crystals.CrystalSetup`). Each draw uses at least the
+        medium's :meth:`~croak.medium.Medium.depth_points` for its thickness
+        (a crystal's phase mismatch to resolve grows with it); a slab, which
+        needs none of its own, keeps the given ``npoints``.
     n_resamples : int, optional
         Number of Monte-Carlo draws ``B`` (≈200–300 for a 1σ interval).
     warm_start : bool, optional
@@ -922,13 +929,15 @@ def thickness_bootstrap(
     Raises
     ------
     ValueError
-        If ``thickness_sigma < 0``, ``n_resamples < 1`` or ``material`` is falsy.
+        If ``thickness_sigma < 0``, ``n_resamples < 1`` or ``material`` is not
+        dispersive (``None``).
     """
     if thickness_sigma < 0:
         raise ValueError("thickness_sigma must be >= 0")
     if n_resamples < 1:
         raise ValueError("n_resamples must be >= 1")
-    if not material:
+    medium = as_medium(material)
+    if not medium.dispersive:
         raise ValueError("thickness_bootstrap requires a dispersive `material`")
     rng = np.random.default_rng() if rng is None else rng
     measured = np.asarray(measured, dtype=float)
@@ -941,9 +950,16 @@ def thickness_bootstrap(
 
     # Establish the centre: retrieve once at L0 to define both the reported point
     # estimate and the warm-start guess shared by every draw.
-    runner0 = _build_runner(
-        result, {**base_kwargs, "material": material, "thickness": central_thickness}
-    )
+    def at_thickness(thickness: float) -> dict:
+        kwargs = {**base_kwargs, "material": medium, "thickness": thickness}
+        # the base npoints, or more where the medium itself needs more at this
+        # thickness (a crystal's rule; None for a slab, whose step is the caller's)
+        needed = medium.depth_points(result.omega, result.omega0, thickness)
+        if needed is not None:
+            kwargs["npoints"] = max(int(base_kwargs.get("npoints", 0)), needed)
+        return kwargs
+
+    runner0 = _build_runner(result, at_thickness(central_thickness))
     central_guess = result.spectrum if warm_start else None
     base = runner0(measured, delays, guess=central_guess, rng=rng)
     point_estimate, _, _ = _fwhm_and_profile(
@@ -961,9 +977,7 @@ def thickness_bootstrap(
         thickness_b = float(
             max(clip_min, rng.normal(central_thickness, thickness_sigma))
         )
-        runner = _build_runner(
-            result, {**base_kwargs, "material": material, "thickness": thickness_b}
-        )
+        runner = _build_runner(result, at_thickness(thickness_b))
         rb = runner(measured, delays, guess=guess, rng=rng)
         fw, t_over, prof = _fwhm_and_profile(
             rb.grid, _apply_propagation(rb.spectrum, propagation), oversampling

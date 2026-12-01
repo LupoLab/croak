@@ -23,6 +23,7 @@ from numpy.typing import NDArray
 from .forward import ForwardModel
 from .grid import Grid
 from .interactions import get_interaction
+from .medium import MediumLike
 from .metrics import compute_mu, compute_mu_per_freq, compute_R, compute_r
 from .result import RetrievalResult
 from .solver import Retriever, assemble_result
@@ -313,9 +314,11 @@ class COPRA(Retriever):
         ``maxiters``); see :func:`run_copra`.
     abstol : float, optional
         Absolute target FROG error (default ``0`` = off); see :func:`run_copra`.
-    material : str or None, optional
-        Slab material for dispersive propagation (e.g. ``"SiO2"``); ``None`` for
-        a thin medium.
+    material : str, Medium or None, optional
+        What the fields propagate through (:data:`croak.medium.MediumLike`): a
+        slab material for dispersive propagation (e.g. ``"SiO2"``) for PG and SD,
+        a medium such as the nonlinear crystal for SHG
+        (:class:`croak.crystals.CrystalSetup`), or ``None`` for a thin medium.
     thickness : float, optional
         Slab thickness (m).
     npoints : int, optional
@@ -342,7 +345,7 @@ class COPRA(Retriever):
         alpha: float = 0.25,
         reltol: float = 0.0,
         abstol: float = 0.0,
-        material: str | None = None,
+        material: MediumLike = None,
         thickness: float = 0.0,
         npoints: int = 20,
         omega0: float = 0.0,

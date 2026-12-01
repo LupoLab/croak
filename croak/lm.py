@@ -45,6 +45,7 @@ from . import metrics_jax as mj
 from ._jax_pulse import ExtraParamSpec, augment, ls_parameterisation
 from .focal import FocalMixture
 from .forward_jax import make_param_trace_fn
+from .medium import MediumLike
 from .result import RetrievalResult
 from .smearing import SmearingKernel
 from .solver import (
@@ -173,7 +174,7 @@ class LM(Retriever):
         *,
         maxiters: int = 300,
         method: str = "trf",
-        material: str | None = None,
+        material: MediumLike = None,
         thickness: float = 0.0,
         npoints: int = 20,
         omega0: float = 0.0,

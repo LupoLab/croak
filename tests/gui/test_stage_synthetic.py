@@ -117,7 +117,7 @@ def test_noise_on_an_all_zero_trace_stays_zero(stage):
 
 
 def test_preview_failure_is_reported(stage, monkeypatch):
-    def fail():
+    def fail(preview=False):
         raise ValueError("bad grid")
 
     monkeypatch.setattr(stage, "_pulse", fail)
@@ -127,7 +127,7 @@ def test_preview_failure_is_reported(stage, monkeypatch):
 
 
 def test_generate_failure_stays_on_the_page(stage, monkeypatch):
-    def fail():
+    def fail(preview=False):
         raise ValueError("bad grid")
 
     monkeypatch.setattr(stage, "_pulse", fail)
@@ -189,3 +189,73 @@ def test_preview_draws_the_four_panels(stage):
     assert stage.views["trace"].plot.data is not None
     assert stage.status_label.text().startswith("Adjust the pulse")
     assert stage._last is not None
+
+
+def test_shg_traces_can_be_made_through_the_retrieve_stages_crystal(stage):
+    from croak.forward import maketrace
+    from croak.session.pipeline import crystal_setup
+
+    stage.interaction.setCurrentText("shg")
+    assert stage.crystal_box.isEnabled()
+    grid, ew, omega0 = stage._pulse()
+    _, delays, ideal = stage._signal_trace(grid, ew, omega0)
+    stage.use_crystal.setChecked(True)
+    stage.crystal_thickness.set_value(100.0)
+    _, _, made = stage._signal_trace(grid, ew, omega0)
+    # the crystal is the one the Retrieve stage's settings describe
+    setup = crystal_setup(stage.state.retrieve)
+    expected = maketrace(
+        grid.omega,
+        delays,
+        ew,
+        "shg",
+        material=setup,
+        thickness=100e-6,
+        npoints=setup.depth_points(grid.omega, omega0, 100e-6),
+        omega0=omega0,
+    )
+    pos = grid.omega + 2 * omega0 > 0
+    order = np.argsort(1.0 / (grid.omega + 2 * omega0)[pos])
+    # the same computation in the same order: equal to rounding, relative to the peak
+    want = expected[pos][order]
+    np.testing.assert_allclose(made, want, rtol=0.0, atol=1e-12 * want.max())
+    # 100 um of phase matching changes the trace
+    assert not np.allclose(made, ideal)
+    # a zero thickness is the thin medium again
+    stage.crystal_thickness.set_value(0.0)
+    np.testing.assert_array_equal(stage._signal_trace(grid, ew, omega0)[2], ideal)
+
+
+def test_the_crystal_preview_is_coarser_and_shows_the_same_trace(stage):
+    from croak.gui.stage_synthetic import CRYSTAL_PREVIEW_COARSENING as K
+
+    stage.interaction.setCurrentText("shg")
+    full_grid = stage._pulse()[0]
+    # without the crystal the preview is on the full grid
+    assert stage._pulse(preview=True)[0].n == full_grid.n
+    stage.use_crystal.setChecked(True)
+    stage.crystal_thickness.set_value(100.0)
+    coarse_grid = stage._pulse(preview=True)[0]
+    # the same window, every K-th sample
+    assert coarse_grid.n == full_grid.n // K
+    assert coarse_grid.dt == pytest.approx(K * full_grid.dt)
+
+    def shown(preview):
+        grid, ew, omega0 = stage._pulse(preview=preview)
+        return stage._measured(*stage._signal_trace(grid, ew, omega0))
+
+    (_, coarse), (_, full) = shown(True), shown(False)
+    # The coarse grid is a subset of the full one and still holds the pulse's
+    # band, so the trace the window shows agrees to rounding (measured 1e-13 of
+    # the peak); 1e-9 leaves room for platform FFT differences.
+    np.testing.assert_allclose(coarse, full, rtol=0.0, atol=1e-9 * full.max())
+    stage._recompute()
+    assert stage._last[0].n == coarse_grid.n
+
+
+def test_the_crystal_is_for_shg_only(stage):
+    stage.interaction.setCurrentText("pg")
+    assert not stage.crystal_box.isEnabled()
+    stage.use_crystal.setChecked(True)
+    stage.crystal_thickness.set_value(100.0)
+    assert stage._crystal_kwargs(*stage._pulse()[::2]) == {}

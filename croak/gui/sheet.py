@@ -118,6 +118,13 @@ class Section(QWidget):
         Its initial state; a remembered state (``settings_key``) wins.
     settings_key : str
         Remember the fold state under this key ("" to not remember it).
+
+    Notes
+    -----
+    A section that does not apply to the current data (a crystal's settings for
+    PG data, say) is hidden with :meth:`set_applicable`, not ``setVisible``:
+    :meth:`Form.filter` shows the sections a search matches, and keeps those that
+    do not apply hidden.
     """
 
     toggled = Signal(bool)
@@ -156,7 +163,18 @@ class Section(QWidget):
             QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow
         )
         outer.addWidget(self.body)
+        self._applicable = True
         self._fold(not folded, remember=False)
+
+    @property
+    def applicable(self) -> bool:
+        """Whether the section applies to the current data (:meth:`set_applicable`)."""
+        return self._applicable
+
+    def set_applicable(self, applicable: bool) -> None:
+        """Show the section when it applies; hide it, through any search, when not."""
+        self._applicable = applicable
+        self.setVisible(applicable)
 
     @property
     def folded(self) -> bool:
@@ -298,7 +316,7 @@ class Form(QFrame):
         query = query.strip()
         for section in self.sections:
             hits = section.filter(query)
-            section.setVisible(not query or hits > 0)
+            section.setVisible(section.applicable and (not query or hits > 0))
             section.body.setVisible(bool(query and hits) or not section.folded)
 
 

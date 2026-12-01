@@ -93,6 +93,7 @@ See :doc:`/explanation/forward_model` for the full model.
 
 from __future__ import annotations
 
+import functools
 import math
 import warnings
 from collections.abc import Callable
@@ -102,7 +103,10 @@ from typing import Literal, cast
 import numpy as np
 import scipy.optimize
 from numpy.typing import ArrayLike, NDArray
+from optmat.exceptions import OptmatError
+from optmat.solid.models.registry import default_model
 
+from . import materials
 from .constants import C
 from .geometry import TwoBeamGeometry
 from .interactions import Interaction
@@ -110,10 +114,12 @@ from .maths import derivative, wlfreq
 from .medium import Propagation
 
 __all__ = [
+    "CRYSTALS",
     "TILT_ERROR_WARN",
     "CrystalSetup",
     "CrystalApproximationWarning",
     "UniaxialCrystal",
+    "builtin_crystal",
     "check_tilt",
     "extraordinary_index",
     "phase_matching_angle",
@@ -193,6 +199,64 @@ class UniaxialCrystal:
                 lam = wlfreq(np.where(inside, omega, np.inf))
             inside &= (lam >= lo) & (lam <= hi)
         return inside
+
+
+#: Names of the built-in crystals. Each uses optmat's recommended models of its
+#: ordinary and extraordinary rays (``optmat.solid.models.registry.default_model``).
+#: BBO: the Sellmeier equations of Tamošauskas et al., Opt. Mater. Express 8, 1410
+#: (2018), doi:10.1364/OME.8.001410, Eq. (1), valid over 0.188-5.2 µm. optmat
+#: reads their wavelengths as relative to air, so its indices lie about 4.5e-4
+#: above the printed formula read in vacuum; that choice moves the 800 nm Type I
+#: phase-matching angle from 29.211° (vacuum) to 29.226°, the value croak gives.
+CRYSTALS: tuple[str, ...] = ("BBO",)
+
+
+def builtin_crystal(name: str) -> UniaxialCrystal:
+    """Return a built-in crystal by name.
+
+    Parameters
+    ----------
+    name : str
+        One of :data:`CRYSTALS`, case-insensitive.
+
+    Returns
+    -------
+    UniaxialCrystal
+        The crystal, with optmat's recommended ordinary and extraordinary
+        models and, as its transparency range, the range both models hold over.
+
+    Raises
+    ------
+    ValueError
+        If ``name`` is not a built-in crystal.
+    """
+    match = next((c for c in CRYSTALS if c.lower() == name.lower()), None)
+    if match is None:
+        raise ValueError(
+            f"unknown crystal {name!r}; the built-in crystals are {', '.join(CRYSTALS)}"
+        )
+    return _load_crystal(match)
+
+
+@functools.cache
+def _load_crystal(name: str) -> UniaxialCrystal:
+    """Build a built-in crystal from optmat's models, once per canonical name."""
+    try:
+        ordinary = default_model(name, axis="o")
+        extraordinary = default_model(name, axis="e")
+    except OptmatError as err:
+        raise ValueError(
+            f"the installed optmat has no indices for {name}: {err} (croak needs an "
+            f"optmat with {name}'s models)"
+        ) from err
+    lo = max(ordinary.wavelength_range[0], extraordinary.wavelength_range[0])
+    hi = min(ordinary.wavelength_range[1], extraordinary.wavelength_range[1])
+    return UniaxialCrystal(
+        name,
+        materials.optmat_index(ordinary),
+        materials.optmat_index(extraordinary),
+        (float(lo), float(hi)),
+    )
 
 
 def extraordinary_index(
@@ -492,11 +556,47 @@ class CrystalSetup:
         return theta
 
     def internal_tilt(self, omega0: float) -> float:
-        r"""Return the internal tilt :math:`\theta - \theta_c` (rad)."""
+        r"""Return the internal tilt :math:`\theta - \theta_c` (rad).
+
+        Parameters
+        ----------
+        omega0 : float
+            Pulse carrier (rad/s), ``> 0``; as for :meth:`internal_angle`.
+
+        Returns
+        -------
+        float
+            :math:`\gamma_\mathrm{int} = \theta - \theta_c` (rad): the angle,
+            inside the crystal, between the beams' bisector and the face normal.
+
+        Raises
+        ------
+        ValueError
+            As :meth:`internal_angle`.
+        """
         return self.internal_angle(omega0) - self.cut_angle
 
     def external_tilt(self, omega0: float) -> float:
-        r"""External tilt :math:`\gamma` (rad): the given one, or the one solved."""
+        r"""Return the external tilt :math:`\gamma` (rad), given or solved.
+
+        Parameters
+        ----------
+        omega0 : float
+            Pulse carrier (rad/s), ``> 0``; as for :meth:`internal_angle`.
+
+        Returns
+        -------
+        float
+            The ``tilt`` given, or the tilt outside the crystal that gives the
+            phase-matching internal angle: :math:`\sin\gamma = n
+            \sin\gamma_\mathrm{int}`, with :math:`n` the ordinary index at
+            ``phase_match_wavelength``.
+
+        Raises
+        ------
+        ValueError
+            As :meth:`internal_angle`, when the tilt is solved.
+        """
         if self.tilt is not None:
             return self.tilt
         # internal_tilt has checked that this is reachable

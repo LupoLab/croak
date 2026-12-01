@@ -36,7 +36,7 @@ dependencies = [
     "nlopt>=2.10.0",
     "numpy>=2.4.6",
     "optimistix>=0.1.0",
-    "optmat[gas]>=0.8.1",
+    "optmat[gas]>=0.10.0",
     "scipy>=1.17.1",
     "tomli-w>=1.2.0",
     "tqdm>=4.66.0",
@@ -166,8 +166,9 @@ typeCheckingMode = "basic"
 skip = "uv.lock,*.json,*.h5,*.npz,*.csv,*.txt,*.dat,*.ipynb,*.png,*.svg,*.pdf,*/_build/*,*/.jupyter_cache/*,./build/*,*/.venv*/*,*/.git/*,*/.ruff_cache/*,*/.pytest_cache/*"
 quiet-level = 3
 # `te` and `nd` are short variable names in the solvers, plots and tests; `mis` is the
-# prefix in the manual's "(mis)calibrated".
-ignore-words-list = "te,nd,mis"
+# prefix in the manual's "(mis)calibrated"; `mater` is in the journal abbreviation
+# "Opt. Mater. Express".
+ignore-words-list = "te,nd,mis,mater"
 
 # The whole package, GUI included, at 100% statement and branch coverage: the
 # `poe cov` step of the gate. See AGENTS.md before touching any of this.

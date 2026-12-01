@@ -40,6 +40,7 @@ from ._jax_pulse import (
 from .delay_origin import DELAY_ORIGINS, recentring
 from .focal import FocalMixture
 from .forward_jax import make_param_trace_fn
+from .medium import MediumLike
 from .result import RetrievalResult
 from .smearing import SmearingKernel
 from .solver import (
@@ -225,7 +226,7 @@ class LBFGSAD(Retriever):
         self,
         *,
         maxiters: int = 300,
-        material: str | None = None,
+        material: MediumLike = None,
         thickness: float = 0.0,
         npoints: int = 20,
         omega0: float = 0.0,
