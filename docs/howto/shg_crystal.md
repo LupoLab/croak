@@ -93,12 +93,15 @@ crystal by `crystal`, `cut_angle_deg`, `angle_mode` (`"phase-match"` with
 `thickness_um` is its thickness. For an SHG trace the session builds the crystal
 from them ({func}`~croak.session.pipeline.crystal_setup`) and uses the depth
 nodes it needs. `phase_match_nm` defaults to 800 nm: set it to the wavelength the
-crystal was tuned for. In the GUI the Retrieve stage shows these as the
-*Nonlinear crystal* and *Beam geometry* groups for SHG data, with a read-out of
-the internal angle, the tilt, the path and the depth nodes. The Synthetic stage
-can generate an SHG trace through the same crystal, at a thickness set there;
-switching the crystal on for the retrieval, at that thickness, is a separate
-step in the Retrieve stage.
+crystal was tuned for. In the GUI they are set on the Data stage, in the
+*Nonlinear crystal* and *Beam geometry* groups shown for SHG data, with a read-out
+of the internal angle, the tilt, the path and the depth nodes: they describe the
+measurement, and the Check step's marginal prediction and correction use them
+before the retrieval does. The Retrieve stage shows a read-only summary. The
+Synthetic stage generates an SHG trace through the same crystal when it is
+switched on, at the same thickness or, with *Generate at another thickness*, at
+a thickness of its own, so a trace generated through one thickness can be
+retrieved through another.
 
 ## Delay smearing
 
@@ -123,7 +126,37 @@ res = croak.retrieve(
 ```
 
 In a session, `smearing` switches it on and `beam_diameter_mm` gives the
-diameter; the GUI shows both in *Beam geometry*.
+diameter; the GUI sets the diameter in *Beam geometry* on the Data stage and the
+switch, *Model the delay smearing*, on the Retrieve stage, since only some solvers
+support it.
+
+## The marginal correction
+
+A measured trace carries the instrument's spectral response (spectrometer,
+detector, the nonlinear coefficient's dispersion), which the model does not. The
+marginal correction removes it by rescaling the trace's frequency rows onto the
+marginal predicted from the independent spectrum. Through a crystal that
+prediction must include the phase matching, or the correction divides it out and
+the crystal model applies it a second time; give the correction the crystal:
+
+```python
+td = croak.preprocess.load_and_clean(
+    ..., lam_spec=lam_spec, Ilam_spec=Ilam_spec,
+    marginal_correct=True, marginal_material=crystal, marginal_thickness=thickness,
+)
+```
+
+A retrieval of the corrected trace must model the same marginal, so the same
+crystal and thickness, and refuses anything else
+({func}`~croak.pipeline.check_marginal_correction`); settings that do not change
+the marginal, such as the delayed beam's side, are accepted. A
+session does this by itself: with `marginal_correct` on, the correction uses the
+retrieval's crystal, and the check runs for the retrieval and for every
+uncertainty method. The uncertainty functions take the trace as an array and
+cannot check it: with the API, call
+{func}`~croak.pipeline.check_marginal_correction` before them. The marginal checks
+predict through the crystal in the same way; see
+[Marginal consistency checks](marginal_checks.md#through-an-shg-crystal).
 
 ## What is not modelled yet
 
@@ -131,13 +164,6 @@ diameter; the GUI shows both in *Beam geometry*.
   parameters ([issue #26](https://github.com/LupoLab/croak/issues/26)); a
   session's `fit_thickness` is not applied to a crystal, and says so with a
   warning. The GUI unticks the box.
-- **The marginal correction.** A trace loaded with `marginal_correct=True` (the
-  Check stage's *Marginal correct (SHG)* in the GUI) has already had an estimate
-  of the phase-matching response divided out, so a crystal model refuses it
-  ({func}`~croak.pipeline.check_marginal_correction`). A session checks it for
-  the retrieval and for every uncertainty method. The uncertainty functions take
-  the trace as an array and cannot check it: with the API, call
-  {func}`~croak.pipeline.check_marginal_correction` before them.
 - **The generation envelope.** A session's generation envelope
   (`RetrieveParams.envelope`) is built on the slab's depth nodes, and a crystal
   sets its own, so a session refuses the two together.

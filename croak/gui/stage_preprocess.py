@@ -223,8 +223,11 @@ class StagePreprocess(Stage):
         # Off-thread preprocessing: the plotting redraw (not the math) is the
         # bottleneck, but both used to block the UI thread on every change.
         self._req_id = 0  # bumped per recompute; stale worker results are ignored
+        # state.tracedata_generation when the current request started
+        self._generation = state.tracedata_generation
         self._workers: list[PreprocessWorker] = []
-        self._pending: tuple | None = None  # (params, data) for the exact refine
+        # (params, data, material, thickness) to refine
+        self._pending: tuple | None = None
         # Debounce: coalesce rapid slider/spin changes into one recompute.
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -666,20 +669,49 @@ class StagePreprocess(Stage):
         # Bump first: this invalidates any async worker still in flight, so its
         # (now stale) result is ignored whether we run inline or dispatch.
         self._req_id += 1
+        # and the settings this run starts from: a later change made off this
+        # page (the correction on Check, the crystal on Data) drops the trace,
+        # which bumps the state's generation, so this run's result is stale too
+        self._generation = self.state.tracedata_generation
+        # The crystal the marginal correction targets is resolved now too, from
+        # the Data stage's crystal settings, so the snapshot is complete.
+        thickness = self.state.retrieve.thickness_um * 1e-6
+        try:
+            material = pipeline.correction_medium(
+                params, self.state.retrieve, data["interaction"]
+            )
+        except ValueError as exc:
+            self.set_status(
+                f"Preprocess failed: the crystal set on the Data stage is not valid "
+                f"for the marginal correction ({exc}).",
+                "error",
+            )
+            return
         if block:
             try:
-                td = pipeline.build_tracedata(params, data)  # exact, full-resolution
+                # exact, full-resolution
+                td = pipeline.build_tracedata(
+                    params, data, material=material, thickness=thickness
+                )
             except Exception as exc:
                 self.set_status(f"Preprocess failed: {exc}", "error")
                 return
             self._show_tracedata(td)
             return
-        self._dispatch(params, data, self._req_id, fast=True)
+        self._dispatch(params, data, material, thickness, self._req_id, fast=True)
 
-    def _dispatch(self, params, data, rid, *, fast):
+    def _dispatch(self, params, data, material, thickness, rid, *, fast):
         """Launch an off-thread preprocess (``fast`` ⇒ coarse baseline preview)."""
-        self._pending = (params, data)
-        worker = PreprocessWorker(params, data, rid, parent=self, fast=fast)
+        self._pending = (params, data, material, thickness)
+        worker = PreprocessWorker(
+            params,
+            data,
+            rid,
+            parent=self,
+            material=material,
+            thickness=thickness,
+            fast=fast,
+        )
         worker.finished_ok.connect(self._on_preprocess_done)
         worker.failed.connect(self._on_preprocess_failed)
         worker.finished.connect(lambda w=worker: self._discard_worker(w))
@@ -743,23 +775,30 @@ class StagePreprocess(Stage):
             "λ range (nm) under Grid until the trace decays inside it.",
         )
 
+    def _is_stale(self, req_id: int) -> bool:
+        """Whether a worker's result is superseded: by a newer run, or a drop."""
+        return (
+            req_id != self._req_id
+            or self._generation != self.state.tracedata_generation
+        )
+
     def _on_preprocess_done(self, td, req_id, was_fast):
-        if req_id != self._req_id:
-            return  # a newer request superseded this one
+        if self._is_stale(req_id):
+            return  # a newer request, or a dropped trace, superseded this one
         if was_fast:
             self._show_tracedata(td)  # draw the quick coarse preview
             # Refine to the exact baseline, reusing the same request id so a later
             # parameter change supersedes it; the committed trace ends up exact.
             if self._pending is not None:
-                params, data = self._pending
-                self._dispatch(params, data, req_id, fast=False)
+                params, data, material, thickness = self._pending
+                self._dispatch(params, data, material, thickness, req_id, fast=False)
         else:
             # Exact refinement: replace the stored trace (used for retrieval/save)
             # without a redraw — visually identical to the preview already shown.
             self.state.set_tracedata(td)
 
     def _on_preprocess_failed(self, message, req_id):
-        if req_id != self._req_id:
+        if self._is_stale(req_id):
             return
         self.set_status(f"Preprocess failed: {message}", "error")
         self.numbers.clear()  # the last grid's numbers no longer hold

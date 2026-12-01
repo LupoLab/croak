@@ -165,6 +165,7 @@ def test_stage_preprocess_async_preview_then_exact_refine(loaded, qtbot):
 
 def test_stage_preprocess_ignores_superseded_and_reports_failed_results(loaded):
     loaded._req_id = 5
+    loaded._generation = loaded.state.tracedata_generation  # as apply() records
     loaded._on_preprocess_done(object(), 4, True)  # stale: ignored
     loaded._on_preprocess_failed("old error", 4)
     assert loaded.state.tracedata is None
@@ -174,9 +175,30 @@ def test_stage_preprocess_ignores_superseded_and_reports_failed_results(loaded):
     assert loaded.numbers.values["Grid"].text() == "–"  # no grid to describe
 
 
+def test_stage_preprocess_drops_a_run_started_before_the_trace_was_dropped(
+    loaded, qtbot
+):
+    # The review of #39: toggling the correction on Check (or editing the crystal
+    # on Data) while a Prepare runs drops the trace, but the run then stored one
+    # built from the old settings, and on_enter kept it.
+    loaded.apply()
+    assert loaded._workers
+    loaded.state.invalidate_tracedata()
+    qtbot.waitUntil(lambda: not loaded._workers, timeout=20000)
+    assert loaded.state.tracedata is None
+    # and its failure is not reported either
+    loaded._on_preprocess_failed("old error", loaded._req_id)
+    assert loaded.status_label.text() == "Preprocessing…"
+    # a run started after the drop is stored as usual
+    loaded.apply()
+    qtbot.waitUntil(lambda: not loaded._workers, timeout=20000)
+    assert loaded.state.tracedata is not None
+
+
 def test_stage_preprocess_fast_result_without_pending_does_not_refine(loaded):
     td = build_tracedata(loaded.state.preproc, loaded.state.load_data)
     loaded._pending = None
+    loaded._generation = loaded.state.tracedata_generation  # as apply() records
     loaded._on_preprocess_done(td, loaded._req_id, True)
     assert loaded.state.tracedata is td
     assert loaded._workers == []
@@ -249,3 +271,51 @@ def test_stage_preprocess_numbers_describe_the_grid(loaded):
     assert numbers["Taper loss"].property("warn") is True
     loaded._show_tracedata(replace(td, taper_loss=0.0))
     assert numbers["Taper loss"].text() == "< 0.1%"
+
+
+# -- the marginal correction's crystal ------------------------------------------
+def _correct_through_a_crystal(stage):
+    """Ask for the marginal correction of an SHG trace through a 50 µm crystal."""
+    state = stage.state
+    state.load_data = {**state.load_data, "interaction": "shg"}
+    state.preproc.marginal_correct = True
+    state.retrieve.dispersive = True
+    state.retrieve.thickness_um = 50.0
+
+
+def test_stage_preprocess_corrects_through_the_data_stages_crystal(
+    loaded, monkeypatch, qtbot
+):
+    from croak.crystals import CrystalSetup
+
+    _correct_through_a_crystal(loaded)
+    seen = []
+
+    def build(params, data, *, material=None, thickness=0.0, fast_baseline=False):
+        seen.append((material, thickness))
+        raise ValueError("stop after the call")
+
+    monkeypatch.setattr(stage_preprocess.pipeline, "build_tracedata", build)
+    loaded.apply(block=True)
+    assert loaded.status_label.text() == "Preprocess failed: stop after the call"
+    # the threaded path snapshots the same crystal with the parameters
+    loaded.apply()
+    qtbot.waitUntil(lambda: not loaded._workers, timeout=20000)
+    assert len(seen) == 2
+    for material, thickness in seen:
+        assert isinstance(material, CrystalSetup)
+        assert thickness == pytest.approx(50e-6)
+    assert loaded._pending[2:] == seen[1]
+
+
+def test_stage_preprocess_reports_an_invalid_crystal(loaded):
+    _correct_through_a_crystal(loaded)
+    loaded.state.retrieve.angle_mode = "bogus"
+    loaded.apply()
+    text = loaded.status_label.text()
+    assert text.startswith(
+        "Preprocess failed: the crystal set on the Data stage is not valid"
+    )
+    assert "angle_mode" in text
+    assert loaded.state.tracedata is None
+    assert loaded._workers == []

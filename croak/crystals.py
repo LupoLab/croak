@@ -111,7 +111,7 @@ from .constants import C
 from .geometry import TwoBeamGeometry
 from .interactions import Interaction
 from .maths import derivative, wlfreq
-from .medium import Propagation
+from .medium import IsotropicSlab, MediumLike, Propagation, as_medium
 
 __all__ = [
     "CRYSTALS",
@@ -123,6 +123,7 @@ __all__ = [
     "check_tilt",
     "extraordinary_index",
     "phase_matching_angle",
+    "shg_marginal",
     "tilt_field_error",
 ]
 
@@ -1028,6 +1029,136 @@ def _depth_points(
         return 1
     phi = float(np.max(np.abs(dk))) * setup._path(thickness, carrier) / 2.0
     return math.ceil(phi) + 3
+
+
+def shg_marginal(
+    omega: ArrayLike,
+    spectrum: ArrayLike,
+    *,
+    material: MediumLike,
+    thickness: float,
+    omega0: float,
+) -> NDArray[np.float64]:
+    r"""Frequency marginal of an SHG trace through a medium, from the fundamental.
+
+    Summed over a delay range that holds the whole trace, the forward model's SHG
+    trace (:class:`croak.forward.ForwardModel`) through a medium such as a
+    :class:`CrystalSetup` has the phase-independent frequency marginal
+
+    .. math:: M(\omega_s) \propto a_s(\omega_s)^2 \sum_{\omega_1+\omega_2=\omega_s}
+       S(\omega_1)\,S(\omega_2)\,T(\omega_1)\,T(\omega_2)\,
+       P^2\operatorname{sinc}^2\!\big(\Delta k\,P/2\big),
+
+    Parseval's theorem over delay turning the delay sum of :math:`|\psi|^2` into a
+    sum over component pairs. :math:`a_s` is the generation prefactor, :math:`T`
+    the fundamental's intensity transmission (zero where the medium absorbs it, so
+    such a pair generates nothing) and :math:`P` the path, all from
+    :meth:`croak.medium.Medium.propagation`; :math:`\Delta k =
+    k_s(\omega_1+\omega_2) - k_z(\omega_1) - k_z(\omega_2) +
+    \kappa(\omega_1-\omega_2)` is the pair's mismatch, with the arms' delay drift
+    :math:`\kappa` (:meth:`CrystalSetup.arm_shift`), and
+    :math:`P^2\operatorname{sinc}^2` the modulus squared of its depth integral,
+    done analytically. The drift's sign does not matter: the pairs
+    :math:`(\omega_1,\omega_2)` and :math:`(\omega_2,\omega_1)` enter with the same
+    weight. Smearing along delay leaves the marginal unchanged. At zero thickness
+    the model has no depth integral, and this is :math:`a_s^2\,(S*S)`, the
+    thin-medium marginal times the prefactor.
+
+    An isotropic slab (a material name, or ``None``) gives the thin-medium
+    marginal :math:`S*S`: a slab has one propagation constant, which cannot
+    describe a signal near :math:`2\omega_0`, so the forward model treats SHG
+    through a slab as thin (:meth:`croak.medium.IsotropicSlab.check` refuses a
+    dispersive one of non-zero thickness).
+
+    It is the linear convolution: on a retrieval grid it differs from the model's
+    trace by the pairs that alias round the grid, which carry nothing when the grid
+    holds the trace.
+
+    Parameters
+    ----------
+    omega : array_like
+        Absolute angular frequencies (rad/s) of ``spectrum``, uniform and ascending.
+    spectrum : array_like
+        Fundamental spectral intensity :math:`S(\omega)` per unit frequency
+        (``>= 0``).
+    material : str, Medium or None
+        The medium (:data:`croak.medium.MediumLike`), as the forward model takes
+        it.
+    thickness : float
+        The medium's thickness (m), ``>= 0``.
+    omega0 : float
+        Pulse carrier (rad/s), as the retrieval uses it. It is the retrieval
+        grid's, not the medium's: the same crystal serves any pulse, and refracts
+        an explicit tilt and takes the path and the delay drift at the carrier it
+        is given, as :meth:`croak.medium.Medium.propagation` does.
+
+    Returns
+    -------
+    numpy.ndarray
+        The marginal, unnormalised, on the ``2N - 1`` frequencies
+        ``2 * omega[0] + k * (omega[1] - omega[0])``.
+
+    Raises
+    ------
+    ValueError
+        If ``omega`` is not a uniform ascending axis of at least two points,
+        ``spectrum`` has another shape, either holds a non-finite value, or the
+        thickness is negative or not finite.
+    """
+    omega = np.asarray(omega, dtype=float)
+    spectrum = np.asarray(spectrum, dtype=float)
+    if omega.ndim != 1 or omega.size < 2:
+        raise ValueError("omega must be a 1-D axis with at least 2 samples")
+    if spectrum.shape != omega.shape:
+        raise ValueError("spectrum and omega must have the same shape")
+    if not (np.all(np.isfinite(omega)) and np.all(np.isfinite(spectrum))):
+        raise ValueError("omega and spectrum must be finite")
+    _check_thickness(thickness)
+    spectrum = np.clip(spectrum, 0.0, None)
+    step = np.diff(omega)
+    if not (step[0] > 0.0 and np.allclose(step, step[0], rtol=1e-6, atol=0.0)):
+        raise ValueError("omega must be uniform and ascending")
+    medium = as_medium(material)
+    if isinstance(medium, IsotropicSlab):
+        # SHG through a slab is the thin model (see above): unit transmission and
+        # prefactor and no depth integral leave the pair sum S*S
+        return np.convolve(spectrum, spectrum)
+    domega = float(step[0])
+    n = omega.size
+    signal = 2.0 * omega[0] + domega * np.arange(2 * n - 1)
+    # The same propagation constants as the forward model, in its frame (the
+    # group-delay term beta_1 * Omega cancels in the mismatch, since the signal
+    # offset is the sum of the pair's offsets).
+    fundamental = medium.propagation(omega - omega0, omega0, thickness)
+    generated = medium.propagation(signal - 2.0 * omega0, omega0, thickness)
+    path = fundamental.path_length
+    kappa = fundamental.arm_shift
+    beta_in = fundamental.beta_in
+    # The model multiplies each fundamental field by in_amp, so its intensity by
+    # in_amp^2: an absorbed fundamental (in_amp 0) generates nothing.
+    weighted = spectrum * fundamental.in_amp**2
+    offset = omega - omega0
+    out = np.zeros(signal.size)
+    for k in range(signal.size):
+        # pairs (j, k - j) with both members on the fundamental axis
+        j = np.arange(max(0, k - n + 1), min(k, n - 1) + 1)
+        m = k - j
+        weight = weighted[j] * weighted[m]
+        if not weight.any():
+            continue
+        mismatch = (
+            beta_in[j]
+            + beta_in[m]
+            - generated.beta_sig[k]
+            - kappa * (offset[j] - offset[m])
+        )
+        # np.sinc(x) = sin(pi x) / (pi x). At zero thickness the model takes one
+        # node of unit weight (forward.quadrature_nodes_weights), not a zero path.
+        response = (
+            (path * np.sinc(mismatch * path / (2.0 * np.pi))) ** 2 if path > 0 else 1.0
+        )
+        out[k] = generated.sig_amp[k] ** 2 * float(np.sum(weight * response))
+    return out
 
 
 def _signal_direction(

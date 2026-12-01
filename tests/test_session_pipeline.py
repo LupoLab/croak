@@ -389,6 +389,7 @@ def tiny_retrieval():
         grid=g,
         omega0_pulse=wlfreq(800e-9),
         marginal_corrected=False,
+        marginal_medium=None,
     )
     return result, td
 

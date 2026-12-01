@@ -8,22 +8,29 @@ spectrum), selects the solver and pulse mode, runs the retrieval, and returns a
 
 from __future__ import annotations
 
+import math
 import warnings
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 from scipy.integrate import cumulative_trapezoid
 
+from .crystals import CrystalSetup, shg_marginal
 from .focal import FocalMixture
 from .maths import gauss
-from .medium import IsotropicSlab, MediumLike, as_medium
+from .medium import IsotropicSlab, Medium, MediumLike, as_medium
 from .preprocess import TraceData
 from .processing import TruthPulse
 from .result import RetrievalResult
 from .retrieve import ALGORITHMS, algorithm_params
 from .smearing import SmearingKernel
 
-__all__ = ["retrieve_from_tracedata", "initial_guess", "check_marginal_correction"]
+__all__ = [
+    "MARGINAL_MATCH_TOLERANCE",
+    "check_marginal_correction",
+    "initial_guess",
+    "retrieve_from_tracedata",
+]
 
 Complex = NDArray[np.complex128]
 
@@ -134,41 +141,139 @@ def initial_guess(
     return (amp * np.exp(1j * phase)).astype(complex)
 
 
-def check_marginal_correction(td: TraceData, material: MediumLike) -> None:
-    """Raise if a marginal-corrected trace would be modelled through a crystal.
+#: Largest difference, relative to the peak, between the peak-normalised marginals
+#: predicted through the correction's medium and the retrieval's, for which
+#: :func:`check_marginal_correction` takes them as the same. The same medium given
+#: another way (the other delayed beam, the angle by tilt rather than wavelength)
+#: agrees to rounding, about 1e-16, while a micrometre more of a 30 um BBO crystal
+#: moves the marginal by 4e-3, and BBO's indices raised by 0.01 by 1.4e-5
+#: (tests/test_marginal_crystal.py).
+MARGINAL_MATCH_TOLERANCE = 1e-6
+
+
+def check_marginal_correction(
+    td: TraceData,
+    material: MediumLike,
+    thickness: float = 0.0,
+    depth_weight: ArrayLike | None = None,
+) -> None:
+    """Refuse a marginal-corrected trace retrieved through another medium.
 
     The marginal correction (``marginal_correct`` in
-    :func:`~croak.preprocess.load_and_clean`) rescales the trace's frequency rows
-    onto the spectrum-predicted SHG marginal, which divides out an estimate of
-    the crystal's phase-matching response; a medium that models that response
-    would apply it a second time. An isotropic slab (or no medium) models none.
+    :func:`~croak.preprocess.load_and_clean`) puts the trace's frequency marginal
+    onto a prediction: the thin-medium autoconvolution, or the marginal of a
+    medium's model (``td.marginal_medium``, ``td.marginal_thickness``;
+    :func:`croak.crystals.shg_marginal`). Only a retrieval whose model has the
+    same marginal can reproduce it: a crystal model applied to a thin-medium
+    correction filters by phase matching a second time, and a thin model cannot
+    produce a crystal-filtered marginal.
+
+    The check compares what fixes the marginal, not the media themselves: it
+    predicts the marginal from ``td.Iomega`` through both and accepts them when
+    the peak-normalised predictions agree to :data:`MARGINAL_MATCH_TOLERANCE` of
+    the peak. A setting that leaves the marginal unchanged (which beam is delayed,
+    the beams' diameter, the angle given by tilt or by phase-matched wavelength,
+    one crystal built twice) therefore passes. A generation envelope
+    (``depth_weight``) reweights a crystal's depth integral, which the prediction
+    weights equally (:func:`croak.crystals.shg_marginal`), so it is refused with
+    a medium other than a slab.
 
     :func:`retrieve_from_tracedata` calls this, as do a session's retrieval and
     uncertainty runs. The uncertainty functions of :mod:`croak.uncertainty` and
-    :mod:`croak.covariance` take the trace as an array and cannot see the flag:
-    a caller that builds them directly calls this first.
+    :mod:`croak.covariance` take the trace as an array and cannot see the
+    correction: a caller that builds them directly calls this first.
 
     Parameters
     ----------
     td : TraceData
-        The trace, whose ``marginal_corrected`` records the correction.
+        The trace, whose ``marginal_corrected``, ``marginal_medium`` and
+        ``marginal_thickness`` record the correction, and whose ``Iomega`` it was
+        made from.
     material : str, Medium or None
         The medium the model propagates through (:data:`croak.medium.MediumLike`).
+    thickness : float, optional
+        The medium's thickness (m), default ``0``.
+    depth_weight : array_like or None, optional
+        The generation envelope the model applies, if any.
 
     Raises
     ------
     ValueError
-        If ``td`` was marginal-corrected and ``material`` is a medium other than
-        an isotropic slab, such as a :class:`~croak.crystals.CrystalSetup`.
+        If ``td`` was marginal-corrected and the model's marginal through
+        ``material`` at ``thickness`` differs from the one the correction
+        targeted, or the model applies a generation envelope through a crystal.
     """
-    if td.marginal_corrected and not isinstance(as_medium(material), IsotropicSlab):
+    if not td.marginal_corrected:
+        return
+    medium = as_medium(material)
+    corrected = td.marginal_medium
+    if corrected is None and isinstance(medium, IsotropicSlab):
+        return  # both thin: the same autoconvolution
+    if depth_weight is not None and not isinstance(medium, IsotropicSlab):
         raise ValueError(
-            "the trace was marginal-corrected, which already divides out an "
-            "estimate of the crystal's phase-matching response; a crystal model "
-            "would apply it twice. Load the trace without marginal_correct (in "
-            "the GUI, untick 'Marginal correct (SHG)' on the Check stage) to "
-            "retrieve with the crystal"
+            "the trace was marginal-corrected onto a marginal that weights every "
+            "depth of the crystal equally, and a generation envelope "
+            "(depth_weight) changes that. Retrieve without the envelope, or load "
+            "the trace without marginal_correct (in the GUI, untick 'Marginal "
+            "correct (SHG)' on the Check stage)"
         )
+    if td.Iomega is None:
+        raise ValueError(
+            "the trace is marked marginal-corrected but carries no spectrum "
+            "(td.Iomega), which the correction needs"
+        )
+    omega = td.grid.omega + td.omega0_pulse
+    want = shg_marginal(
+        omega,
+        td.Iomega,
+        material=corrected,
+        thickness=td.marginal_thickness,
+        omega0=td.omega0_pulse,
+    )
+    got = shg_marginal(
+        omega, td.Iomega, material=medium, thickness=thickness, omega0=td.omega0_pulse
+    )
+    difference = _marginal_difference(want, got)
+    if difference <= MARGINAL_MATCH_TOLERANCE:
+        return
+    by = (
+        "only one of them generates a signal from this spectrum"
+        if math.isinf(difference)
+        else f"by up to {difference * 100:.2g} % of its peak"
+    )
+    raise ValueError(
+        f"the trace was marginal-corrected onto the marginal of "
+        f"{_describe_medium(corrected, td.marginal_thickness)}, but the retrieval "
+        f"models {_describe_medium(medium, thickness)}, whose marginal differs "
+        f"({by}). Retrieve through the crystal and "
+        f"thickness the correction used, or prepare the trace again with the "
+        f"current ones (in the GUI, the crystal on the Data stage), or load it "
+        f"without marginal_correct (in the GUI, untick 'Marginal correct (SHG)' on "
+        f"the Check stage)"
+    )
+
+
+def _marginal_difference(want: NDArray[np.float64], got: NDArray[np.float64]) -> float:
+    """Largest difference of two peak-normalised marginals, relative to the peak.
+
+    A marginal that is zero everywhere (a spectrum the medium absorbs entirely)
+    agrees only with another that is zero everywhere: ``0`` then, else ``inf``.
+    """
+    want_peak, got_peak = float(np.max(want)), float(np.max(got))
+    if want_peak == 0.0 or got_peak == 0.0:
+        return 0.0 if want_peak == got_peak else math.inf
+    return float(np.max(np.abs(want / want_peak - got / got_peak)))
+
+
+def _describe_medium(medium: Medium | None, thickness: float) -> str:
+    """Name a medium for a message: a thin medium, or the crystal and thickness."""
+    if medium is None or isinstance(medium, IsotropicSlab):
+        return "a thin medium"
+    if isinstance(medium, CrystalSetup):
+        name = medium.crystal.name
+    else:
+        name = type(medium).__name__
+    return f"{thickness * 1e6:g} µm of {name}"
 
 
 def retrieve_from_tracedata(
@@ -185,7 +290,7 @@ def retrieve_from_tracedata(
     npoints: int = 20,
     smearing: SmearingKernel | None = None,
     focal: FocalMixture | None = None,
-    depth_weight=None,
+    depth_weight: ArrayLike | None = None,
     depth_transverse: bool = False,
     reg_amp: float | None = None,
     reg_phase: float = 0.0,
@@ -354,10 +459,11 @@ def retrieve_from_tracedata(
     Raises
     ------
     ValueError
-        If the trace was marginal-corrected and ``material`` models the crystal
-        (:func:`check_marginal_correction`), or ``algorithm`` is unknown.
+        If the trace was marginal-corrected through another medium than
+        ``material`` (:func:`check_marginal_correction`), or ``algorithm`` is
+        unknown.
     """
-    check_marginal_correction(td, material)
+    check_marginal_correction(td, material, thickness, depth_weight)
     if isinstance(guess, str):
         ew0 = initial_guess(
             td, mode=guess, perfect_fwhm=perfect_fwhm, truth=truth, rng=rng

@@ -54,9 +54,11 @@ import scipy.fft
 import scipy.optimize
 from numpy.typing import ArrayLike, NDArray
 
+from .crystals import shg_marginal
 from .grid import Grid
 from .interactions import get_interaction
 from .maths import moment, wlfreq
+from .medium import IsotropicSlab, Medium, MediumLike, as_medium
 
 __all__ = [
     "MarginalPrediction",
@@ -170,7 +172,13 @@ def spectral_autoconvolution(
 
 
 def apply_marginal_correction(
-    trace: ArrayLike, Iomega: ArrayLike
+    trace: ArrayLike,
+    Iomega: ArrayLike,
+    *,
+    material: MediumLike = None,
+    thickness: float = 0.0,
+    grid: Grid | None = None,
+    omega0: float | None = None,
 ) -> NDArray[np.float64]:
     """Rescale a SHG trace's frequency rows onto the spectrum-predicted marginal.
 
@@ -180,6 +188,15 @@ def apply_marginal_correction(
     its delay-integrated marginal matches that prediction (rows with no marginal power
     are zeroed), which corrects a measured/efficiency tilt along the spectral axis
     without touching the delay structure.
+
+    Through a medium that models SHG, such as a
+    :class:`~croak.crystals.CrystalSetup`, the prediction is the model's marginal
+    (:func:`croak.crystals.shg_marginal`): the autoconvolution filtered by the
+    crystal's phase matching and weighted by its generation prefactor. The
+    correction then removes only what the model leaves out (the spectrometer's and
+    detector's response, the nonlinear coefficient's dispersion, the beams'
+    overlap), and a retrieval through the same medium sees a trace whose marginal
+    its model can reproduce. An isotropic slab, or ``None``, is the thin medium.
 
     Shared by :func:`croak.preprocess.load_and_clean` (the ``marginal_correct``
     option) and the marginal-check stage's live preview, so the correction is
@@ -191,14 +208,36 @@ def apply_marginal_correction(
         SHG trace ``(Nomega, Ndelay)`` on the centred frequency grid.
     Iomega : array_like
         Independent fundamental spectral intensity on the same grid (centred).
+    material : str, Medium or None, optional
+        The medium the trace was measured through (:data:`croak.medium.MediumLike`);
+        ``None`` (default) for a thin medium.
+    thickness : float, optional
+        The medium's thickness (m), ``>= 0`` (default ``0``).
+    grid : Grid, optional
+        The trace's frequency grid; needed through a medium other than a slab.
+    omega0 : float, optional
+        Pulse carrier (rad/s), as the retrieval uses it; needed through a medium
+        other than a slab. The grid's absolute frequencies are
+        ``grid.omega + omega0``; the carrier stays outside the medium, which serves
+        any pulse (:func:`croak.crystals.shg_marginal`).
 
     Returns
     -------
     numpy.ndarray
         A new corrected trace ``(Nomega, Ndelay)``; the input is not mutated.
+
+    Raises
+    ------
+    ValueError
+        If a medium other than a slab is given without ``grid`` and ``omega0``, or
+        ``grid`` does not have the trace's number of frequency rows.
     """
     trace = np.asarray(trace, dtype=float)
-    IwSHG = spectral_autoconvolution(Iomega, circular=True)
+    medium = as_medium(material)
+    if isinstance(medium, IsotropicSlab):
+        IwSHG = spectral_autoconvolution(Iomega, circular=True)
+    else:
+        IwSHG = _medium_trace_marginal(trace, Iomega, medium, thickness, grid, omega0)
     peak = np.max(IwSHG)
     if peak > 0:
         IwSHG = IwSHG / peak
@@ -211,6 +250,39 @@ def apply_marginal_correction(
         nonzero = marg > 0
         out[nonzero] = trace[nonzero] * (IwSHG[nonzero] / marg[nonzero])[:, None]
     return out
+
+
+def _medium_trace_marginal(
+    trace: NDArray[np.float64],
+    Iomega: ArrayLike,
+    medium: Medium,
+    thickness: float,
+    grid: Grid | None,
+    omega0: float | None,
+) -> NDArray[np.float64]:
+    """Return the medium model's SHG marginal on the trace's own centred grid."""
+    if grid is None or omega0 is None:
+        raise ValueError(
+            "a marginal correction through a medium needs the trace's grid and "
+            "the pulse carrier omega0"
+        )
+    if grid.n != trace.shape[0]:
+        raise ValueError(
+            f"the grid has {grid.n} frequencies, the trace {trace.shape[0]} rows"
+        )
+    # The linear marginal's sample k sits at 2 * omega[0] + k * domega; the trace's
+    # row r at offset omega[r] around the signal carrier 2 * omega0. A centred grid
+    # (croak.grid.Grid) has omega[r] = (r - n // 2) * domega, so row r is the
+    # marginal's sample r + n // 2.
+    start = grid.n // 2
+    marginal = shg_marginal(
+        grid.omega + omega0,
+        Iomega,
+        material=medium,
+        thickness=thickness,
+        omega0=omega0,
+    )
+    return marginal[start : start + grid.n]
 
 
 def _transform_limited_intensity_factors(
@@ -246,7 +318,13 @@ def _transform_limited_intensity_factors(
 # Predictions
 # ---------------------------------------------------------------------------
 def predicted_centroid(
-    omega: ArrayLike, spectrum: ArrayLike, interaction: str
+    omega: ArrayLike,
+    spectrum: ArrayLike,
+    interaction: str,
+    *,
+    material: MediumLike = None,
+    thickness: float = 0.0,
+    omega0: float | None = None,
 ) -> float:
     r"""Predicted marginal centroid (rad/s) from the fundamental spectrum.
 
@@ -254,6 +332,9 @@ def predicted_centroid(
     axis) and :math:`\bar\omega_S` for PG/TG/SD (the marginal sits at the
     fundamental). For SHG and PG/TG this is a hard, phase-independent check; for
     SD it holds only for a transform-limited or temporally symmetric pulse.
+    Through a medium that models SHG, such as a
+    :class:`~croak.crystals.CrystalSetup`, it is the centroid of the model's
+    marginal (:func:`croak.crystals.shg_marginal`), still phase-independent.
 
     Parameters
     ----------
@@ -263,10 +344,28 @@ def predicted_centroid(
         Fundamental spectral intensity :math:`S(\omega)` (``>= 0``).
     interaction : str
         ``"shg"``, ``"sd"``, ``"pg"`` or ``"tg"`` (case-insensitive).
+    material : str, Medium or None, optional
+        The medium (:data:`croak.medium.MediumLike`); ``None`` (default), or an
+        isotropic slab, for a thin medium.
+    thickness : float, optional
+        The medium's thickness (m), ``>= 0`` (default ``0``).
+    omega0 : float, optional
+        Pulse carrier (rad/s) as the retrieval uses it; needed through a medium
+        other than a slab.
+
+    Raises
+    ------
+    ValueError
+        If a medium other than a slab is given for an interaction other than SHG,
+        or without ``omega0``.
     """
     name = _normalise_interaction(interaction)
     omega = np.asarray(omega, dtype=float)
     spectrum = np.asarray(spectrum, dtype=float)
+    medium = as_medium(material)
+    if not isinstance(medium, IsotropicSlab):
+        axis, shape = _medium_shape(omega, spectrum, name, medium, thickness, omega0)
+        return moment(axis, shape, 1)
     c_s = moment(omega, spectrum, 1)
     return 2.0 * c_s if name == "shg" else c_s
 
@@ -316,7 +415,13 @@ class MarginalPrediction:
 
 
 def predicted_marginal(
-    omega: ArrayLike, spectrum: ArrayLike, interaction: str
+    omega: ArrayLike,
+    spectrum: ArrayLike,
+    interaction: str,
+    *,
+    material: MediumLike = None,
+    thickness: float = 0.0,
+    omega0: float | None = None,
 ) -> MarginalPrediction:
     r"""Predict the FROG marginal and its checks from the fundamental spectrum.
 
@@ -337,6 +442,18 @@ def predicted_marginal(
     interaction : str
         ``"shg"``, ``"sd"``, ``"pg"`` or ``"tg"`` (case-insensitive); ``"tg"``
         is identical to ``"pg"`` (the transient-grating gate is :math:`|E|^2`).
+    material : str, Medium or None, optional
+        The medium (:data:`croak.medium.MediumLike`). Through one that models SHG,
+        such as a :class:`~croak.crystals.CrystalSetup`, the prediction is the
+        model's marginal (:func:`croak.crystals.shg_marginal`): exact for that
+        model, so its centroid and width stay hard checks, but no longer
+        :math:`2\bar\omega_S` and :math:`\sqrt2\sigma_S`. ``None`` (default),
+        or an isotropic slab, for a thin medium.
+    thickness : float, optional
+        The medium's thickness (m), ``>= 0`` (default ``0``).
+    omega0 : float, optional
+        Pulse carrier (rad/s) as the retrieval uses it; needed through a medium
+        other than a slab. It stays outside the medium, which serves any pulse.
 
     Returns
     -------
@@ -347,7 +464,9 @@ def predicted_marginal(
     Raises
     ------
     ValueError
-        If ``interaction`` is unknown or ``omega``/``spectrum`` are degenerate.
+        If ``interaction`` is unknown or ``omega``/``spectrum`` are degenerate, or
+        a medium other than a slab is given for an interaction other than SHG or
+        without ``omega0``, or the spectrum generates no SHG through it.
     """
     name = _normalise_interaction(interaction)
     omega = np.asarray(omega, dtype=float)
@@ -358,9 +477,23 @@ def predicted_marginal(
         raise ValueError("spectrum and omega must have the same shape")
     domega = float(omega[1] - omega[0])
 
+    medium = as_medium(material)
+    if not isinstance(medium, IsotropicSlab):
+        axis, shape = _medium_shape(omega, spectrum, name, medium, thickness, omega0)
+        return MarginalPrediction(
+            interaction=name,
+            omega=axis,
+            marginal=shape / shape.max(),
+            centroid=moment(axis, shape, 1),
+            rms_width=rms_width(axis, shape),
+            width_bracket=None,
+            centroid_is_hard=True,
+            width_is_hard=True,
+            sigma_spectrum=rms_width(omega, spectrum),
+        )
+
     c_s = moment(omega, spectrum, 1)
     sigma_s = rms_width(omega, spectrum)
-
     if name == "shg":
         shape = spectral_autoconvolution(spectrum)
         rms = np.sqrt(2.0) * sigma_s
@@ -399,6 +532,28 @@ def predicted_marginal(
         width_is_hard=width_is_hard,
         sigma_spectrum=sigma_s,
     )
+
+
+def _medium_shape(
+    omega: NDArray[np.float64],
+    spectrum: NDArray[np.float64],
+    name: str,
+    medium: Medium,
+    thickness: float,
+    omega0: float | None,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Return the medium model's SHG marginal and its absolute axis (rad/s)."""
+    if name != "shg":
+        raise ValueError(f"a marginal through a crystal is for SHG, not {name!r}")
+    if omega0 is None:
+        raise ValueError("a marginal through a crystal needs the pulse carrier omega0")
+    shape = shg_marginal(
+        omega, spectrum, material=medium, thickness=thickness, omega0=omega0
+    )
+    if not shape.any():
+        raise ValueError("the spectrum generates no SHG through the crystal")
+    axis = 2.0 * omega[0] + float(omega[1] - omega[0]) * np.arange(shape.size)
+    return axis, shape
 
 
 def _width_of_shape(shape: NDArray[np.float64], domega: float) -> float:

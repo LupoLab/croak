@@ -43,11 +43,18 @@ OUTPUT = {output!r}
 #: ``data`` and ``tracedata`` are built. Everything after it is shared.
 _LOAD_STEPS: dict[str, str] = {
     "experimental": (
-        "data = assemble_load_data(load)\ntracedata = build_tracedata(preproc, data)"
+        "data = assemble_load_data(load)\n"
+        "medium = correction_medium(preproc, retrieve, data['interaction'])\n"
+        "tracedata = build_tracedata(\n"
+        "    preproc, data, material=medium, thickness=retrieve.thickness_um * 1e-6\n"
+        ")"
     ),
     "simulated": (
         "data = assemble_simulated_load_data(simulated)\n"
-        "tracedata = build_tracedata(preproc, data)"
+        "medium = correction_medium(preproc, retrieve, data['interaction'])\n"
+        "tracedata = build_tracedata(\n"
+        "    preproc, data, material=medium, thickness=retrieve.thickness_um * 1e-6\n"
+        ")"
     ),
     # Keep the lightweight display/truth bundle alongside the native-grid trace:
     # ``data['truth']`` carries the complex ModelPNPS seed when requested.
@@ -59,10 +66,13 @@ _LOAD_STEPS: dict[str, str] = {
 
 #: Extra names each variant needs from ``croak.session.params`` / ``.pipeline``.
 _LOAD_IMPORTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
-    "experimental": (("LoadParams",), ("assemble_load_data", "build_tracedata")),
+    "experimental": (
+        ("LoadParams",),
+        ("assemble_load_data", "build_tracedata", "correction_medium"),
+    ),
     "simulated": (
         ("SimulatedLoadParams",),
-        ("assemble_simulated_load_data", "build_tracedata"),
+        ("assemble_simulated_load_data", "build_tracedata", "correction_medium"),
     ),
     "simulated-raw": (
         ("SimulatedLoadParams",),

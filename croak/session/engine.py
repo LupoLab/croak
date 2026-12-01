@@ -95,7 +95,15 @@ def _preproc_stage(options: SessionOptions, data: dict) -> TraceData:
     """
     if options.entry == "simulated" and options.simulated.raw_direct:
         return pipeline.assemble_simulated_tracedata(options.simulated)
-    return pipeline.build_tracedata(options.preproc, data)
+    medium = pipeline.correction_medium(
+        options.preproc, options.retrieve, data["interaction"]
+    )
+    return pipeline.build_tracedata(
+        options.preproc,
+        data,
+        material=medium,
+        thickness=options.retrieve.thickness_um * 1e-6,
+    )
 
 
 def _check_stages(stages: tuple[str, ...]) -> list[str]:

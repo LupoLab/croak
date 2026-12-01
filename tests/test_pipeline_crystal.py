@@ -206,7 +206,9 @@ def test_a_crystal_refuses_a_marginal_corrected_trace(crystal_tracedata):
 @pytest.mark.parametrize("material", [None, "BK7", IsotropicSlab("SiO2")])
 def test_a_slab_accepts_a_marginal_corrected_trace(material):
     # a slab (or no medium) models no phase-matching response to apply twice
-    check_marginal_correction(SimpleNamespace(marginal_corrected=True), material)
+    check_marginal_correction(
+        SimpleNamespace(marginal_corrected=True, marginal_medium=None), material
+    )
 
 
 def test_an_uncorrected_trace_passes_with_a_crystal():

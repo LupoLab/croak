@@ -36,6 +36,8 @@ def _td(interaction="shg"):
         grid=Grid(64, dt=3e-15),
         omega0_pulse=W0,
         Iomega=None,
+        marginal_medium=None,
+        marginal_thickness=0.0,
         marginal_corrected=False,
     )
 
@@ -228,8 +230,9 @@ def test_every_uncertainty_method_refuses_a_marginal_corrected_trace(
             lambda *a, **k: pytest.fail("the trace must be refused before running"),
         )
     td = _td()
-    td.marginal_corrected = True
+    td.marginal_corrected = True  # onto the thin marginal
     td.trace = np.ones((4, 3))
+    td.Iomega = np.exp(-((td.grid.omega / 2e14) ** 2))
     rp = RetrieveParams(solver="lbfgs-ad", dispersive=True, thickness_um=50.0)
     up = session_pipeline.UncertaintyParams(method=method, noise_source="manual")
     with pytest.raises(ValueError, match="marginal-corrected.*Check stage"):
@@ -471,6 +474,85 @@ def test_collinear_shg_with_a_smearing_fit_does_not_fit_a_missing_kernel(monkeyp
         assert kwargs["fit_smearing"] is False
 
 
+@pytest.mark.parametrize(
+    ("dispersive", "interaction"), [(False, "shg"), (True, "pg"), (True, "sd")]
+)
+def test_marginal_medium_is_none_without_an_shg_crystal(dispersive, interaction):
+    p = RetrieveParams(dispersive=dispersive)
+    assert session_pipeline.marginal_medium(p, interaction) is None
+
+
+def test_marginal_medium_is_the_retrievals_crystal():
+    p = RetrieveParams(dispersive=True, thickness_um=40.0)
+    assert session_pipeline.marginal_medium(p, "SHG") == crystal_setup(p)
+
+
+@pytest.mark.parametrize("correct", [False, True])
+def test_build_tracedata_hands_the_crystal_to_the_correction_only(monkeypatch, correct):
+    seen = {}
+    monkeypatch.setattr(
+        session_pipeline.preprocess, "load_and_clean", lambda *a, **kw: seen.update(kw)
+    )
+    data = dict.fromkeys(
+        ("trace", "lam", "scanaxis", "interaction", "input_unit", "lam_spec"), None
+    ) | {"Ilam_spec": None}
+    setup = crystal_setup(RetrieveParams())
+    preproc = SessionOptions().preproc
+    preproc.marginal_correct = correct
+    session_pipeline.build_tracedata(preproc, data, material=setup, thickness=10e-6)
+    assert seen["marginal_correct"] is correct
+    assert seen["marginal_material"] is (setup if correct else None)
+    assert seen["marginal_thickness"] == 10e-6
+
+
+@pytest.mark.parametrize("correct", [False, True])
+def test_the_session_corrects_through_the_retrievals_crystal(monkeypatch, correct):
+    from croak.session import engine
+
+    seen = {}
+    monkeypatch.setattr(
+        engine.pipeline,
+        "build_tracedata",
+        lambda p, data, *, material, thickness: seen.update(
+            material=material, thickness=thickness
+        ),
+    )
+    options = SessionOptions()
+    options.retrieve.dispersive = True
+    options.retrieve.thickness_um = 25.0
+    options.preproc.marginal_correct = correct
+    engine._preproc_stage(options, {"interaction": "shg"})
+    assert seen["thickness"] == pytest.approx(25e-6, rel=1e-12)
+    if not correct:
+        assert seen["material"] is None
+        return
+    assert seen["material"] == crystal_setup(options.retrieve)
+
+
+def test_pulse_carrier_is_the_retrieval_grids_carrier():
+    from croak.grid import gridparams_lambda
+
+    preproc = SessionOptions().preproc
+    preproc.lam_min_nm, preproc.lam_max_nm = 600.0, 1100.0
+    _, _, omega0 = gridparams_lambda(100e-15, lambda_min=600e-9, lambda_max=1100e-9)
+    assert session_pipeline.pulse_carrier(preproc) == pytest.approx(omega0, rel=1e-12)
+
+
+def test_the_thickness_uncertainty_refuses_a_crystal_corrected_trace():
+    # each draw would retrieve at another thickness a trace whose marginal the
+    # correction fixed to the central thickness's
+    rp = RetrieveParams(solver="lbfgs-ad", dispersive=True)
+    up = session_pipeline.UncertaintyParams(method="thickness")
+    td = _td()
+    td.trace = np.ones((4, 3))
+    td.Iomega = np.exp(-((td.grid.omega / 2e14) ** 2))
+    td.marginal_corrected = True
+    td.marginal_medium = crystal_setup(rp)
+    td.marginal_thickness = rp.thickness_um * 1e-6
+    with pytest.raises(ValueError, match="marginal-corrected through the crystal"):
+        session_pipeline.run_uncertainty(up, rp, SimpleNamespace(omega0=W0), td)
+
+
 def test_retrieval_and_uncertainty_use_one_shg_kernel_whatever_the_frame(monkeypatch):
     # The review of #38: run_retrieval built the kernel after the spectrum frame
     # reweighted the spectrum, which moves its centroid and so the kernel's
@@ -506,3 +588,44 @@ def test_retrieval_and_uncertainty_use_one_shg_kernel_whatever_the_frame(monkeyp
     assert covariance_kwargs(p, td)["smearing"] == kernel
     # and the framed spectrum would have given another width
     assert smearing_kernel(p, _frame(p, td)) != kernel
+
+
+def test_the_session_crystal_helpers_are_public():
+    # The review of #37, carried to #39: the helpers the GUI and the generated
+    # scripts call were missing from __all__ (and so from the API reference).
+    public = set(session_pipeline.__all__)
+    assert {
+        "crystal_setup",
+        "marginal_medium",
+        "correction_medium",
+        "pulse_carrier",
+        "retrieval_medium",
+        "retrieval_npoints",
+        "fits_thickness",
+        "crystal_tilt_error",
+        "warn_crystal_tilt",
+    } <= public
+    assert all(hasattr(session_pipeline, name) for name in public)
+
+
+@pytest.mark.parametrize("method", ["parametric", "delay", "frequency", "covariance"])
+def test_every_uncertainty_method_checks_the_crystal_correction(monkeypatch, method):
+    # A trace corrected through the session's crystal passes the entry check of
+    # every method; at another thickness every method refuses it.
+    ran = []
+    for name in ("estimate_fwhm_uncertainty", "covariance_uncertainty"):
+        monkeypatch.setattr(session_pipeline, name, lambda *a, **k: ran.append(1))
+    rp = RetrieveParams(solver="lbfgs-ad", dispersive=True, thickness_um=50.0)
+    td = _td()
+    td.trace = np.ones((4, 3))
+    td.Iomega = np.exp(-((td.grid.omega / 2e14) ** 2))
+    td.marginal_corrected = True
+    td.marginal_medium = crystal_setup(rp)
+    td.marginal_thickness = 50e-6
+    up = session_pipeline.UncertaintyParams(method=method, noise_source="manual")
+    result = SimpleNamespace(omega0=W0, grid=td.grid)
+    session_pipeline.run_uncertainty(up, rp, result, td)
+    assert ran == [1]
+    td.marginal_thickness = 40e-6
+    with pytest.raises(ValueError, match="onto the marginal of 40 µm of BBO"):
+        session_pipeline.run_uncertainty(up, rp, result, td)
