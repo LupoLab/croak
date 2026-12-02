@@ -276,8 +276,14 @@ def normalize_spectral_phase(omega, ew, mask_w, Iw):
     spectrum and by a known truth phase precisely so the two cannot drift apart:
     plotting a truth normalised any other way would show a spurious tilt or
     offset that is pure gauge.
+
+    ``omega`` must be uniformly spaced and ordered, and ``ew`` sampled on it,
+    because the mean group delay is removed before unwrapping (a pulse far from
+    the centre of the time grid otherwise makes :func:`numpy.unwrap` slip by
+    2π where the spectrum is weak). That delay is a linear term, which the
+    gauge removes anyway; a non-uniform axis raises :class:`ValueError`.
     """
-    phi = np.unwrap(np.angle(np.asarray(ew)))
+    phi = np.unwrap(np.angle(_remove_mean_group_delay(omega, ew)))
     phi = _remove_linear(omega, phi, mask_w)
     return phi - phi[mask_w][int(np.argmax(np.asarray(Iw)[mask_w]))]
 
@@ -316,8 +322,10 @@ def normalize_temporal_phase(t, field, mask_t):
     return phi - np.mean(phi[mask])
 
 
-def _remove_mean_group_delay(ew: NDArray[np.complex128]) -> NDArray[np.complex128]:
-    """Remove the mean group delay of a spectrum on a uniform frequency axis.
+def _remove_mean_group_delay(
+    omega: NDArray[np.float64], ew: NDArray[np.complex128]
+) -> NDArray[np.complex128]:
+    """Remove the mean group delay of a spectrum sampled on a uniform axis.
 
     The mean phase step between adjacent frequency samples is the phase of the
     lag-one spectral autocorrelation, an intensity-weighted circular mean that
@@ -325,10 +333,24 @@ def _remove_mean_group_delay(ew: NDArray[np.complex128]) -> NDArray[np.complex12
     on the periodic time grid, so removing it moves the pulse to the grid centre
     and leaves mainly the phase curvature for :func:`numpy.unwrap`. It is a
     linear phase, so it changes no spectral-phase coefficient beyond the first.
+
+    The lag-one step is a delay only if adjacent samples are equally spaced, so
+    a non-uniform axis, or a masked subset with gaps, is refused rather than
+    silently mis-centred. The 1e-3 tolerance is the one the simulated-scan
+    loader accepts for a uniform grid read from a file.
     """
-    step = np.angle(np.sum(ew[1:] * np.conj(ew[:-1])))
-    k = np.arange(ew.size)
-    return ew * np.exp(-1j * step * (k - 0.5 * (ew.size - 1)))
+    omega = np.asarray(omega, dtype=float)
+    ew = np.asarray(ew, dtype=complex)
+    domega = (omega[-1] - omega[0]) / (omega.size - 1) if omega.size > 1 else 0.0
+    if domega == 0.0 or not np.allclose(
+        np.diff(omega), domega, rtol=0.0, atol=1e-3 * abs(domega)
+    ):
+        raise ValueError(
+            "spectral phase needs a uniformly spaced, ordered frequency axis of at "
+            f"least two samples; got {omega.size} samples"
+        )
+    delay = np.angle(np.sum(ew[1:] * np.conj(ew[:-1]))) / domega
+    return ew * np.exp(-1j * delay * (omega - 0.5 * (omega[0] + omega[-1])))
 
 
 def _remove_linear(x, phi, mask):
@@ -979,7 +1001,7 @@ def process_result(
     # phase advances by nearly π per sample, and np.unwrap then slips by 2π
     # where the light is weak, corrupting every coefficient. The removed linear
     # phase is not reported, so GDD, TOD and FOD are unchanged by it.
-    phi_fit = np.unwrap(np.angle(_remove_mean_group_delay(ew)))
+    phi_fit = np.unwrap(np.angle(_remove_mean_group_delay(omega, ew)))
     pc = np.polyfit(omega[mask_w], phi_fit[mask_w], deg, w=w_fit)
     coef = lambda k: pc[deg - k] if deg >= k else 0.0  # noqa: E731 - coefficient of omega**k
     gdd_fs2 = 2.0 * coef(2) / 1e-30
