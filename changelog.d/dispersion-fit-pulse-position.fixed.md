@@ -1,0 +1,1 @@
+`process_result` no longer misreports GDD, TOD and FOD for a retrieved pulse that sits far from the centre of the time grid: the mean group delay is removed before the spectral phase is unwrapped for the dispersion fit, so a steep linear phase can no longer make the unwrapping slip by 2π where the spectrum is weak. Results for pulses near the grid centre are unchanged.

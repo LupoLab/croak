@@ -316,6 +316,21 @@ def normalize_temporal_phase(t, field, mask_t):
     return phi - np.mean(phi[mask])
 
 
+def _remove_mean_group_delay(ew: NDArray[np.complex128]) -> NDArray[np.complex128]:
+    """Remove the mean group delay of a spectrum on a uniform frequency axis.
+
+    The mean phase step between adjacent frequency samples is the phase of the
+    lag-one spectral autocorrelation, an intensity-weighted circular mean that
+    needs no unwrapping. Divided by the sample spacing it is the mean group delay
+    on the periodic time grid, so removing it moves the pulse to the grid centre
+    and leaves mainly the phase curvature for :func:`numpy.unwrap`. It is a
+    linear phase, so it changes no spectral-phase coefficient beyond the first.
+    """
+    step = np.angle(np.sum(ew[1:] * np.conj(ew[:-1])))
+    k = np.arange(ew.size)
+    return ew * np.exp(-1j * step * (k - 0.5 * (ew.size - 1)))
+
+
 def _remove_linear(x, phi, mask):
     """Subtract a linear fit (over ``mask``) from ``phi``; recentre on the peak."""
     coeffs = np.polyfit(x[mask], phi[mask], 1)
@@ -959,7 +974,13 @@ def process_result(
     # there is light. Exact-polynomial phases fit identically either way.
     deg = 4 if int(mask_w.sum()) >= 5 else max(int(mask_w.sum()) - 1, 1)
     w_fit = np.sqrt(Iw[mask_w] / Iw[mask_w].max())
-    pc = np.polyfit(omega[mask_w], np.unwrap(np.angle(ew))[mask_w], deg, w=w_fit)
+    # Unwrap only after removing the mean group delay. A retrieval can leave the
+    # pulse anywhere on the periodic time grid; far from the centre the spectral
+    # phase advances by nearly π per sample, and np.unwrap then slips by 2π
+    # where the light is weak, corrupting every coefficient. The removed linear
+    # phase is not reported, so GDD, TOD and FOD are unchanged by it.
+    phi_fit = np.unwrap(np.angle(_remove_mean_group_delay(ew)))
+    pc = np.polyfit(omega[mask_w], phi_fit[mask_w], deg, w=w_fit)
     coef = lambda k: pc[deg - k] if deg >= k else 0.0  # noqa: E731 - coefficient of omega**k
     gdd_fs2 = 2.0 * coef(2) / 1e-30
     tod_fs3 = 6.0 * coef(3) / 1e-45
