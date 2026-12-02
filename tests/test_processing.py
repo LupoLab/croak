@@ -9,6 +9,7 @@ from croak.grid import Grid
 from croak.maths import wlfreq
 from croak.processing import TruthPulse
 from croak.pulses import gaussian_pulse
+from croak.result import RetrievalResult
 from croak.retrieve import retrieve
 
 
@@ -98,6 +99,102 @@ def test_process_result_recovers_gdd(chirped_result):
     assert pr.fwhm_tl < pr.fwhm_retr
     assert pr.residual is not None
     assert pr.trace_meas is not None
+
+
+def _processed_spectrum(grid: Grid, ew: np.ndarray) -> processing.ProcessedResult:
+    """Process a known spectrum as if a retrieval had returned it."""
+    delays = np.linspace(-20e-15, 20e-15, 9)
+    result = RetrievalResult(
+        spectrum=ew,
+        grid=grid,
+        delays=delays,
+        interaction="pg",
+        algorithm="copra",
+        error=0.0,
+        trace=maketrace(grid.omega, delays, ew, "pg"),
+    )
+    return processing.process_result(result)
+
+
+@pytest.mark.parametrize(
+    ("phases", "tod_fs3"), [([-20e-30], 0.0), ([-20e-30, 100e-45], 100.0)]
+)
+@pytest.mark.parametrize("shift", [0.4, -0.4])
+def test_process_result_dispersion_fit_ignores_pulse_position(phases, tod_fs3, shift):
+    """GDD and TOD do not depend on where the pulse sits on the periodic time grid.
+
+    A delay of 0.4 of the grid period puts a spectral phase step of 0.8π between
+    adjacent samples; with the curvature and the noisy phase of the weak samples
+    inside the fit mask, unwrapping the phase as it stands slips by 2π and
+    corrupts the fit.
+    """
+    g = Grid(256, dt=0.5e-15)
+    rng = np.random.default_rng(3)
+    # Complex noise at 1 % of the peak amplitude: the phase at the 1 % intensity
+    # edge of the fit mask then scatters by about 0.1 rad.
+    noise = 0.01 * (rng.standard_normal(g.n) + 1j * rng.standard_normal(g.n))
+    ew = gaussian_pulse(g, 5e-15, phases=phases) + noise / np.sqrt(2)
+    period = g.n * g.dt
+    centred = _processed_spectrum(g, ew)
+    shifted = _processed_spectrum(g, ew * np.exp(1j * g.omega * shift * period))
+    # The shifted spectrum is the centred one times a linear phase, so the fits
+    # agree to rounding.
+    assert shifted.gdd_fs2 == pytest.approx(centred.gdd_fs2, rel=1e-9)
+    assert shifted.tod_fs3 == pytest.approx(centred.tod_fs3, rel=1e-9, abs=1e-9)
+    # The noise biases the fit of the centred pulse by well under 1 % of the GDD
+    # and 1 fs^3 of TOD.
+    assert centred.gdd_fs2 == pytest.approx(-20.0, rel=1e-2)
+    assert centred.tod_fs3 == pytest.approx(tod_fs3, abs=1.0)
+
+
+@pytest.mark.parametrize("phases", [[-20e-30], [-20e-30, 100e-45]])
+@pytest.mark.parametrize("shift", [0.4, -0.4])
+def test_spectral_display_phase_ignores_pulse_position(phases, shift):
+    """The displayed phase, its fit and the truth phase ignore the pulse position.
+
+    Same construction as the dispersion-fit test above: unwrapped as it stands,
+    the phase of the shifted pulse slips by 2π at the weak edge of the mask.
+    """
+    g = Grid(256, dt=0.5e-15)
+    omega0 = float(wlfreq(800e-9))
+    rng = np.random.default_rng(3)
+    noise = 0.01 * (rng.standard_normal(g.n) + 1j * rng.standard_normal(g.n))
+    ew = gaussian_pulse(g, 5e-15, phases=phases) + noise / np.sqrt(2)
+    ew_shifted = ew * np.exp(1j * g.omega * shift * g.n * g.dt)
+    centred = _processed_spectrum(g, ew)
+    shifted = _processed_spectrum(g, ew_shifted)
+    mask = centred.mask_w
+    np.testing.assert_array_equal(shifted.mask_w, mask)
+    # Both spectra carry the same noise realisation and differ only by a linear
+    # phase, which the display gauge removes, so the phases agree to rounding
+    # (1e-9 rad, against a 2π slip); the noise cancels from the comparison.
+    np.testing.assert_allclose(shifted.phi_w[mask], centred.phi_w[mask], atol=1e-9)
+    np.testing.assert_allclose(
+        shifted.phi_w_fit[mask], centred.phi_w_fit[mask], atol=1e-9
+    )
+    # The truth overlay goes through the same gauge, on its own (ω²-weighted)
+    # mask and in ascending wavelength.
+    truth = TruthPulse.from_spectrum(g, ew, omega0)
+    truth_shifted = TruthPulse.from_spectrum(g, ew_shifted, omega0)
+    assert truth.Iw is not None and truth.phi_w is not None
+    assert truth_shifted.phi_w is not None
+    in_band = truth.Iw > 0.01
+    np.testing.assert_allclose(
+        truth_shifted.phi_w[in_band], truth.phi_w[in_band], atol=1e-9
+    )
+
+
+@pytest.mark.parametrize(
+    "omega",
+    [np.array([1.0]), np.array([1.0, 2.0, 4.0]), np.array([3.0, 3.0, 3.0])],
+    ids=["one-sample", "non-uniform", "zero-spacing"],
+)
+def test_spectral_phase_requires_a_uniform_axis(omega):
+    """The mean group delay is defined only between equally spaced samples."""
+    ew = np.ones(omega.size, dtype=complex)
+    mask = np.ones(omega.size, dtype=bool)
+    with pytest.raises(ValueError, match="uniformly spaced"):
+        processing.normalize_spectral_phase(omega, ew, mask, np.abs(ew) ** 2)
 
 
 def test_process_result_wavelength_axis(chirped_result):
