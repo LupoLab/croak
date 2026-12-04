@@ -288,3 +288,61 @@ def test_param_trace_normalize_scales_to_unit_peak(setup):
     t_unit = np.asarray(unit(jnp.asarray(ew), 0.0, 0.0))
     # one division by the same peak; rounding only
     np.testing.assert_allclose(t_unit, t_raw / t_raw.max(), rtol=1e-12)
+
+
+@pytest.fixture
+def absorbing_silica():
+    """Fused silica registered with the complex index of its model."""
+    from croak import materials
+
+    materials.register_material(
+        "SiO2-absorbing", materials.complex_refractive_index("SiO2")
+    )
+    yield "SiO2-absorbing"
+    materials.unregister_material("SiO2-absorbing")
+
+
+def test_jax_trace_matches_numpy_absorbing(duv, absorbing_silica):
+    """Both forward models absorb alike, and the absorption changes the trace."""
+    g, ew, delays, kw = duv
+    lossy = {**kw, "material": absorbing_silica}
+    a = maketrace(g.omega, delays, ew, "pg", normalize=False, **lossy)
+    b = maketrace_jax(g.omega, delays, ew, "pg", normalize=False, **lossy)
+    assert np.allclose(a, b, atol=1e-12 * a.max(), rtol=1e-10)
+    lossless = maketrace(g.omega, delays, ew, "pg", normalize=False, **kw)
+    # The grid reaches 139 nm, where 10 um of fused silica is opaque, and
+    # 1.2 um, where it is transparent. Signal generated close to the exit face
+    # still leaves the slab, so the blue end is strongly reduced, not removed.
+    blue, red = np.argmax(g.omega), np.argmin(g.omega)
+    assert a[blue].max() < 1e-2 * lossless[blue].max()
+    assert a[red].max() == pytest.approx(lossless[red].max(), rel=1e-6)
+
+
+def test_param_trace_absorption_equals_a_generation_envelope(duv):
+    """A uniform attenuation is the depth weight exp(-3 a z - a (L - z))."""
+    from croak import materials
+    from croak.forward import quadrature_nodes_weights
+
+    g, ew, delays, kw = duv
+    atten = 8.0e4  # 1/m, the same at every frequency (all are positive here)
+    n_real = materials.refractive_index("SiO2")
+    materials.register_material(
+        "UniformAbsorber",
+        lambda lam: n_real(lam) + 1j * atten * np.asarray(lam) / (2.0 * np.pi),
+    )
+    try:
+        lossy = {**kw, "material": "UniformAbsorber"}
+        fixed = make_param_trace_fn(g.omega, delays, "pg", **lossy)
+        fitted = make_param_trace_fn(g.omega, delays, "pg", fit_thickness=True, **lossy)
+    finally:
+        materials.unregister_material("UniformAbsorber")
+    z, _ = quadrature_nodes_weights(kw["thickness"], kw["npoints"])
+    envelope = np.exp(-3 * atten * z - atten * (kw["thickness"] - z))
+    reference = make_param_trace_fn(g.omega, delays, "pg", depth_weight=envelope, **kw)
+    ewj = jnp.asarray(ew)
+    expected = np.asarray(reference(ewj, kw["thickness"], 0.0))
+    got = np.asarray(fixed(ewj, kw["thickness"], 0.0))
+    assert np.allclose(got, expected, rtol=1e-10, atol=1e-14 * expected.max())
+    # the path that keeps the thickness differentiable applies the same loss
+    got_fitted = np.asarray(fitted(ewj, kw["thickness"], 0.0))
+    assert np.allclose(got_fitted, expected, rtol=1e-10, atol=1e-14 * expected.max())

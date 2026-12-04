@@ -107,6 +107,31 @@ n_func, (lo, hi) = croak.materials.make_tabulated_material(lam_m, n)
 croak.materials.register_material("MyMeasuredGlass", n_func)
 ```
 
+### Absorbing materials
+
+The built-in materials propagate without loss: croak uses the real part of each
+model's index. To include absorption, register a callable that returns the complex
+index $n + i\kappa$, with extinction coefficient $\kappa \ge 0$. The forward
+models then attenuate the input fields on the way to each depth and the signal on
+the way to the exit face, with the amplitude attenuation coefficient
+$a(\omega) = \omega\kappa/c$ that {func}`croak.materials.attenuation` returns.
+
+{func}`croak.materials.complex_refractive_index` gives the complex index of a
+built-in material's model, so the absorption of fused silica in the vacuum
+ultraviolet is switched on by registering it under a name of its own:
+
+```python
+croak.materials.register_material(
+    "SiO2-absorbing", croak.materials.complex_refractive_index("SiO2")
+)
+res = croak.retrieve(..., material="SiO2-absorbing", thickness=10e-6)
+```
+
+The refractive index, the propagation constant and the dispersion quantities of
+an absorbing material use the real part of its index, so they equal those of the
+lossless material. {func}`croak.apply_dispersion` applies the spectral phase of
+a material only, not its absorption. A negative $\kappa$ (gain) is refused.
+
 ## Gases
 
 A gas is dispersive like a solid, but its refractive index depends on the gas
