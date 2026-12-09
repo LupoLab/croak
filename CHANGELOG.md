@@ -6,6 +6,25 @@ semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- A material registered with a complex refractive index now absorbs in the dispersive forward models: the depth integral attenuates the input fields and the signal with the material's extinction coefficient. `croak.materials.complex_refractive_index` returns the complex index of a built-in material's model, to register under a name of its own, and `croak.materials.attenuation` and `croak.materials.complex_beta` give the attenuation coefficient and the complex propagation constant on a frequency grid. The built-in materials remain lossless.
+
+### Changed
+
+- The software record in `CITATION.cff` and `.zenodo.json` now carries the full name, "croak: Complete Retrieval by Optimisation and Adjoint Kernels", so the Zenodo record of each release takes that title.
+- The independent fundamental spectrum is windowed by its own wavelength range, `lams_lims` in `load_and_clean` (λs in the Prepare stage; `lams_min_nm`/`lams_max_nm` in a session), instead of the trace window λm mapped through the interaction's carrier scaling. It defaults to the spectrum's full extent, so an SHG spectrum is no longer cut by twice the trace window, and the spectrum's outer wings now reach the spectral regularisation target and the initial guess unless λs is narrowed. This applies to PG and SD too: `load_and_clean` without `lams_lims` no longer tapers the spectrum at λm. Session files are now `options_version = 3`; a session saved by an earlier croak reads back with λs set to its λm mapped to the fundamental (×2 for SHG), so it prepares its spectrum exactly as before (#23).
+- A full-model retrieval (`focal`) with `lbfgs-ad` or `warm-lbfgs` on a CPU now splits each evaluation of the objective over threads, a block of delays each, where JAX alone kept about two cores busy: 0.57 s instead of 2.35 s per evaluation at 480 delays on an 18-core Apple M5 Max. The objective and its gradient are the same up to rounding. The new `threads` option of the two solvers, of `retrieve_from_tracedata` and of `RetrieveParams` sets the number of threads; the default chooses every core for a large full model on a CPU and the single program otherwise, and `threads=1` restores the previous behaviour ([#52](https://github.com/LupoLab/croak/issues/52)).
+
+### Changed (breaking)
+
+- `auto_third_order_exponent` takes `trace_window` (the trace marginal's wavelengths) and `spectrum_window` (the independent spectrum's; default its full range, where `window` used to apply 210-1000 nm to both) in place of the single `window`, and the marginal-check stage has a trust region for each. The spectrum's region in the GUI defaults to the spectrum's full range, measured or not, so a spectrum crossing 1 µm is no longer clipped at 1000 nm; the trace's region still defaults to 190-1000 nm for a measured trace. Replace `window=w` with `trace_window=w`, and pass `spectrum_window=w` as well to reproduce the old behaviour exactly (#23).
+
+### Fixed
+
+- `process_result` no longer misreports GDD, TOD and FOD, and the displayed and saved spectral phase (`phi_w`, its fit `phi_w_fit` and the truth overlay) no longer shows 2π steps, for a pulse that sits far from the centre of the time grid: the mean group delay is removed before the spectral phase is unwrapped, so a steep linear phase can no longer make the unwrapping slip where the spectrum is weak. Results for pulses near the grid centre are unchanged. `normalize_spectral_phase` now raises `ValueError` for a frequency axis that is not uniformly spaced.
+- The post-retrieval spectral window no longer removes the whole retrieved field for SHG: the session pipeline and the retrieve stage now window with `TraceData.fundamental_window` (for SHG the spectrum window λs, for PG/SD the trace window λm as before) rather than the trace window, which for SHG lies at the second harmonic (#22).
+
 ## [0.4.0] - 2026-11-06
 
 ### Added
