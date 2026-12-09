@@ -241,3 +241,111 @@ def test_read_nk_csv_without_an_n_section_raises(tmp_path):
     path.write_text("wl,k\n0.5,0.1\n\n0.6,0.2\n", encoding="utf-8")
     with pytest.raises(ValueError, match="no 'wl,n' section"):
         materials.read_nk_csv(path)
+
+
+@pytest.fixture
+def absorbing_silica():
+    """Fused silica registered with the complex index of its model."""
+    materials.register_material(
+        "SiO2-absorbing", materials.complex_refractive_index("SiO2")
+    )
+    yield "SiO2-absorbing"
+    materials.unregister_material("SiO2-absorbing")
+
+
+# A deep-ultraviolet grid whose blue end reaches the absorption edge of fused silica.
+_OMEGA0_DUV = wlfreq(200e-9)
+_OMEGA_DUV = np.linspace(-0.4, 0.4, 41) * _OMEGA0_DUV
+
+
+def test_a_built_in_material_is_lossless():
+    assert np.all(materials.attenuation("SiO2", _OMEGA_DUV, _OMEGA0_DUV) == 0.0)
+    assert np.all(materials.attenuation(None, _OMEGA_DUV, _OMEGA0_DUV) == 0.0)
+    b = materials.complex_beta("SiO2", _OMEGA_DUV, _OMEGA0_DUV)
+    assert np.iscomplexobj(b)
+    assert np.array_equal(b.real, materials.beta("SiO2", _OMEGA_DUV, _OMEGA0_DUV))
+    assert np.all(b.imag == 0.0)
+
+
+def test_complex_index_of_a_built_in_material():
+    n = materials.complex_refractive_index("SiO2")
+    lam = np.array([140e-9, 160e-9, 260e-9, 800e-9])
+    value = n(lam)
+    # the real part is the index the lossless built-in material uses
+    assert np.array_equal(value.real, materials.refractive_index("SiO2")(lam))
+    # the absorption edge of fused silica lies in the vacuum ultraviolet
+    kappa = value.imag
+    assert kappa[0] > kappa[1] > kappa[2] >= kappa[3] >= 0.0
+    assert kappa[0] > 1e-3 and kappa[2] < 1e-8
+    # an unphysical wavelength has no index, as for refractive_index
+    assert np.all(np.isnan(n(np.array([0.0, -1e-6]))))
+    with pytest.raises(ValueError, match="unknown material"):
+        materials.complex_refractive_index("unobtainium")
+
+
+def test_a_registered_complex_index_absorbs(absorbing_silica):
+    n_complex = materials.complex_refractive_index("SiO2")
+    lam = wlfreq(_OMEGA_DUV + _OMEGA0_DUV)
+    # the real part drives the index and the propagation constant, unchanged
+    n_real = materials.refractive_index(absorbing_silica)(lam)
+    assert n_real.dtype == np.float64
+    assert np.array_equal(n_real, materials.refractive_index("SiO2")(lam))
+    assert np.allclose(
+        materials.beta(absorbing_silica, _OMEGA_DUV, _OMEGA0_DUV),
+        materials.beta("SiO2", _OMEGA_DUV, _OMEGA0_DUV),
+        rtol=1e-12,
+    )
+    # the imaginary part gives the amplitude attenuation a = omega kappa / c
+    a = materials.attenuation(absorbing_silica, _OMEGA_DUV, _OMEGA0_DUV)
+    expected = (_OMEGA_DUV + _OMEGA0_DUV) / 299_792_458.0 * n_complex(lam).imag
+    assert np.allclose(a, expected, rtol=1e-12)
+    assert a[-1] > 1e5 and 0.0 <= a[0] < 1.0  # 1/m: strong at 143 nm, none at 333 nm
+    # names resolve in any case, and the registered index is returned as complex
+    again = materials.complex_refractive_index("sio2-ABSORBING")(lam)
+    assert np.array_equal(again, n_complex(lam))
+    b = materials.complex_beta(absorbing_silica, _OMEGA_DUV, _OMEGA0_DUV)
+    assert np.array_equal(b.imag, a)
+
+
+def test_a_registered_real_index_is_lossless():
+    materials.register_material("RealGlass", materials.refractive_index("SiO2"))
+    try:
+        assert np.all(
+            materials.attenuation("RealGlass", _OMEGA_DUV, _OMEGA0_DUV) == 0.0
+        )
+        value = materials.complex_refractive_index("RealGlass")(np.array([260e-9]))
+        assert value.dtype == np.complex128
+        assert value.imag[0] == 0.0
+    finally:
+        materials.unregister_material("RealGlass")
+
+
+def test_attenuation_is_zero_where_there_is_no_frequency():
+    # A constant complex index on a grid that reaches omega <= 0 and a point the
+    # material does not cover: both give no attenuation, as beta gives no phase.
+    def n_const(lam_m):
+        lam = np.asarray(lam_m, dtype=float)
+        out = np.full(lam.shape, 1.5 + 0.01j)
+        out[lam > 1.5e-6] = complex(np.nan, np.nan)
+        return out
+
+    omega0 = wlfreq(800e-9)
+    omega = np.array([-1.5, -1.0, -0.6, 0.0, 0.5]) * omega0
+    materials.register_material("ConstAbsorber", n_const)
+    try:
+        a = materials.attenuation("ConstAbsorber", omega, omega0)
+    finally:
+        materials.unregister_material("ConstAbsorber")
+    assert np.array_equal(a[:3], [0.0, 0.0, 0.0])  # omega < 0, omega = 0, 2 um
+    assert a[3:] == pytest.approx(np.array([1.0, 1.5]) * omega0 / 299_792_458.0 * 0.01)
+
+
+def test_attenuation_refuses_gain_and_unknown_materials():
+    materials.register_material("Gain", lambda lam: np.full(np.shape(lam), 1.5 - 0.01j))
+    try:
+        with pytest.raises(ValueError, match="negative extinction coefficient"):
+            materials.attenuation("Gain", _OMEGA_DUV, _OMEGA0_DUV)
+    finally:
+        materials.unregister_material("Gain")
+    with pytest.raises(ValueError, match="unknown material"):
+        materials.attenuation("unobtainium", _OMEGA_DUV, _OMEGA0_DUV)

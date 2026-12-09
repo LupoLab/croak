@@ -23,8 +23,9 @@ Additional paths implement chromatic focusing and coherent collection. The modul
   ``_ifft0``;
 * treats the slab propagation constant :math:`\beta(\omega)` as a **static
   constant**: it does not depend on the optimisation variables, so it is built
-  once with the numpy :func:`croak.materials.beta` and captured (no need to
-  evaluate the refractive-index models in JAX).
+  once with the numpy :func:`croak.materials.complex_beta` and captured (no need
+  to evaluate the refractive-index models in JAX). Its imaginary part is the
+  attenuation of an absorbing material and is zero otherwise.
 
 See :class:`croak.forward.ForwardModel` for the physical model and notation.
 """
@@ -162,7 +163,7 @@ class _SignalConstants:
             )
         omega = np.asarray(omega, dtype=float)
         omega_bin = np.fft.ifftshift(omega)
-        beta = materials.beta(material, omega, omega0)
+        beta = materials.complex_beta(material, omega, omega0)
         beta_bin = np.fft.ifftshift(beta)
         nodes, weights = quadrature_nodes_weights(float(thickness), npoints, quadrature)
         # Propagation phase matrices (N, Q), DFT-bin order — identical to ForwardModel.
@@ -760,7 +761,8 @@ def make_param_trace_fn(
                 f"must sit on the same depth nodes as the propagation phases"
             )
     omega = np.asarray(omega, dtype=float)
-    beta_bin_np = np.fft.ifftshift(materials.beta(material, omega, omega0))
+    # Complex for an absorbing material (attenuation as the imaginary part).
+    beta_bin_np = np.fft.ifftshift(materials.complex_beta(material, omega, omega0))
     omega_bin = jnp.asarray(np.fft.ifftshift(omega))
     beta_bin = jnp.asarray(beta_bin_np)
     signal_map = _JAX_INTERACTIONS[inter.name]
