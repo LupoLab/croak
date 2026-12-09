@@ -24,6 +24,8 @@ gradients themselves are compared directly in ``tests/test_ad_vs_analytic.py``.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 import jax
 import jax.numpy as jnp
 import nlopt
@@ -37,6 +39,7 @@ from ._jax_pulse import (
     build_parameterisation,
     time_window_mask,
 )
+from .delay_blocks import blocked_value_and_grad, resolve_threads
 from .delay_origin import DELAY_ORIGINS, recentring
 from .focal import FocalMixture
 from .forward_jax import make_param_trace_fn
@@ -208,6 +211,18 @@ class LBFGSAD(Retriever):
     tau0_bound : float, optional
         Box bound on the fitted delay offset, ``|tau0| <= tau0_bound`` (s); ``0``
         (default) leaves it unbounded. Only meaningful with ``fit_tau0``.
+    threads : int or None, optional
+        Number of threads over which one evaluation of the objective and its
+        gradient is split, each taking a block of the delays
+        (:mod:`croak.delay_blocks`). ``None`` (default) chooses: every logical
+        core for a large full model (``focal``; see
+        :data:`croak.delay_blocks.AUTO_MIN_ELEMENTS`) on a CPU, where JAX alone
+        keeps about two cores busy, and ``1`` otherwise. ``1`` is the single
+        compiled program, which is what a GPU wants. The objective and its
+        gradient are the same up to rounding, so the iterates of two settings
+        can differ in their last digits. Not available with ``smearing``, whose
+        kernel couples the delays. Use ``1`` when several retrievals share the
+        machine.
     targeterr : float, optional
         Stop early when the FROG error drops below this value. Two
         robustness guards apply during optimisation: a non-finite objective or
@@ -256,6 +271,7 @@ class LBFGSAD(Retriever):
         tau0_bound: float = 0.0,
         reltol: float = 1e-4,
         abstol: float = 1e-8,
+        threads: int | None = None,
         targeterr: float = 0.0,
         verbose: bool = False,
     ):
@@ -297,6 +313,12 @@ class LBFGSAD(Retriever):
                 f"tau0_bound must be >= 0 (0 = unbounded), got {tau0_bound!r}"
             )
         self.tau0_bound = float(tau0_bound)
+        if threads is not None and threads < 1:
+            raise ValueError(
+                f"threads must be a positive integer or None (automatic), "
+                f"got {threads!r}"
+            )
+        self.threads = None if threads is None else int(threads)
         self.reltol = float(reltol)
         self.abstol = float(abstol)
         self.targeterr = float(targeterr)
@@ -304,29 +326,53 @@ class LBFGSAD(Retriever):
     def _solve(
         self, grid, t_meas, delays, interaction, ew0, weights, rng=None, callback=None
     ) -> RetrievalResult:
-        # Forward model differentiable in the extra parameters (thickness/tau0);
-        # with both flags off it reduces exactly to the standard trace map.
-        trace_param = make_param_trace_fn(
-            grid.omega,
-            delays,
-            interaction,
-            depth_weight=self.depth_weight,
-            material=self.material,
-            thickness=self.thickness,
-            npoints=self.npoints,
-            omega0=self.omega0,
-            quadrature=self.quadrature,
-            smearing=self.smearing,
-            focal=self.focal,
-            depth_transverse=self.depth_transverse,
-            fit_thickness=self.fit_thickness,
-            fit_tau0=self.fit_tau0,
-            fit_smearing=self.fit_smearing,
-        )
+        def build_trace(trace_delays):
+            """Forward model on ``trace_delays``, before any re-centring.
+
+            Differentiable in the extra parameters (thickness/tau0); with both
+            flags off it reduces exactly to the standard trace map.
+            """
+            return make_param_trace_fn(
+                grid.omega,
+                trace_delays,
+                interaction,
+                depth_weight=self.depth_weight,
+                material=self.material,
+                thickness=self.thickness,
+                npoints=self.npoints,
+                omega0=self.omega0,
+                quadrature=self.quadrature,
+                smearing=self.smearing,
+                focal=self.focal,
+                depth_transverse=self.depth_transverse,
+                fit_thickness=self.fit_thickness,
+                fit_tau0=self.fit_tau0,
+                fit_smearing=self.fit_smearing,
+            )
+
+        trace_raw = build_trace(delays)
         # Delay origin: with "marginal_peak" every model trace is re-centred on
         # its own marginal peak, the convention the preprocessing gave the data,
         # so no delay offset is left for the pulse to absorb (croak.delay_origin).
-        trace_param = recentring(trace_param, delays, self.delay_origin, t_meas=t_meas)
+        # It acts on the complete trace, so it is kept apart from the model:
+        # the blocks of a threaded evaluation are joined before it is applied.
+        recentre = recentring(lambda t: t, delays, self.delay_origin, t_meas=t_meas)
+
+        def trace_param(*args):
+            return recentre(trace_raw(*args))
+
+        # One block of delays per thread (croak.delay_blocks); 1 = one program.
+        # The automatic choice goes by the size of the focal batch; a slab of
+        # zero thickness has the single thin-medium depth node.
+        depth_nodes = 1 if self.thickness == 0.0 else self.npoints
+        n_threads = resolve_threads(
+            self.threads,
+            delays.size,
+            focal_elements=0
+            if self.focal is None
+            else delays.size * self.focal.nodes * grid.omega.size * depth_nodes,
+            smearing=self.smearing is not None,
+        )
         # Temporal-penalty mask (None when disabled); window defaults to the
         # measurement delay range.
         time_mask = None
@@ -382,14 +428,21 @@ class LBFGSAD(Retriever):
             self.R_omega,
         )
 
-        def make_objective(unpack):
-            """Build the (total, R) objective for a given parameter unpacking."""
+        def make_model(trace_fn, unpack):
+            """Build ``u -> trace`` (not re-centred) for a parameter unpacking."""
 
-            def objective(u):
+            def model(u):
                 u_pulse, thickness, tau0, smear = unpack(u)
-                ew = spectrum_fn(u_pulse)
-                t_sim = trace_param(ew, thickness, tau0, smear)
-                ferr = mj.frog_error(tm, t_sim, wj, R_omega=R_omega)
+                return trace_fn(spectrum_fn(u_pulse), thickness, tau0, smear)
+
+            return model
+
+        def make_score(unpack):
+            """Build ``(trace, u) -> (total, R)``: the objective given the trace."""
+
+            def score(t_raw, u):
+                u_pulse = unpack(u)[0]
+                ferr = mj.frog_error(tm, recentre(t_raw), wj, R_omega=R_omega)
                 total = ferr
                 # Penalties self-gate by mode/basis (return 0 where N/A); they act
                 # on the pulse block only, so the extra scalars are unpenalised.
@@ -403,7 +456,7 @@ class LBFGSAD(Retriever):
                     total = total + reg_time * pen.temporal(u_pulse)
                 return total, ferr
 
-            return objective
+            return score
 
         err_log: list[float] = []
         nan_state: dict = {}
@@ -440,6 +493,13 @@ class LBFGSAD(Retriever):
                 omega0=self.omega0,
             )
 
+        # The blocks' trace maps and their threads; no pool means the one program.
+        # Threads start on first use and are joined after the last L-BFGS pass.
+        block_traces, pool = [], None
+        if n_threads > 1:
+            block_traces = [build_trace(d) for d in np.array_split(delays, n_threads)]
+            pool = ThreadPoolExecutor(n_threads)
+
         def run_lbfgs(unpack, u_start, lower_bounds, upper=None):
             """Run one NLopt L-BFGS pass over ``u_start``; logs into ``err_log``.
 
@@ -447,9 +507,18 @@ class LBFGSAD(Retriever):
             (line-search breakdown, roundoff limit) salvages the progress made
             instead of aborting the retrieval.
             """
-            value_and_grad = jax.jit(
-                jax.value_and_grad(make_objective(unpack), has_aux=True)
-            )
+            score = make_score(unpack)
+            if pool is None:
+                model = make_model(trace_raw, unpack)
+                value_and_grad = jax.jit(
+                    jax.value_and_grad(lambda u: score(model(u), u), has_aux=True)
+                )
+            else:
+                value_and_grad = blocked_value_and_grad(
+                    [make_model(block, unpack) for block in block_traces],
+                    score,
+                    pool,
+                )
             best_err = np.inf
             best_u = np.array(u_start, dtype=float, copy=True)
 
@@ -515,15 +584,19 @@ class LBFGSAD(Retriever):
             )
             return u, float(self.thickness), self.tau0, smear0
 
-        if spec.any and self.polish:
-            # Phase 1: pulse with extras fixed. Phase 2: free the extras jointly.
-            u_pulse = run_lbfgs(pulse_unpack, u0_pulse, no_bounds)
-            u_seed = np.concatenate([u_pulse, np.zeros(aug.u0.size - u_pulse.size)])
-            u = run_lbfgs(aug.unpack, u_seed, lower_bounds_aug, upper_bounds)
-        elif spec.any:
-            u = run_lbfgs(aug.unpack, aug.u0, lower_bounds_aug, upper_bounds)
-        else:
-            u = run_lbfgs(pulse_unpack, u0_pulse, no_bounds)
+        try:
+            if spec.any and self.polish:
+                # Phase 1: pulse with extras fixed. Phase 2: free the extras jointly.
+                u_pulse = run_lbfgs(pulse_unpack, u0_pulse, no_bounds)
+                u_seed = np.concatenate([u_pulse, np.zeros(aug.u0.size - u_pulse.size)])
+                u = run_lbfgs(aug.unpack, u_seed, lower_bounds_aug, upper_bounds)
+            elif spec.any:
+                u = run_lbfgs(aug.unpack, aug.u0, lower_bounds_aug, upper_bounds)
+            else:
+                u = run_lbfgs(pulse_unpack, u0_pulse, no_bounds)
+        finally:
+            if pool is not None:
+                pool.shutdown()
 
         # Resolve the final pulse vector and fitted extras, then assemble exactly
         # as the live snapshots (shared :func:`make_snapshot` / `assemble_result`).
