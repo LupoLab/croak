@@ -22,6 +22,9 @@ Dispersive model (depth integral over a slab of thickness ``L``), per delay
             \mathcal{F}[\tilde E e^{i\omega\tau} e^{i\beta z_q}]) \big]
 
 with Gauss–Legendre nodes :math:`z_q` and weights :math:`w_q` on ``[0, L]``.
+For an absorbing material :math:`\beta` is complex
+(:func:`croak.materials.complex_beta`), so the same propagators attenuate the
+inputs on the way to each node and the signal on the way to the exit face.
 :math:`\mathcal{F}` here is the raw (unshifted) DFT; the model works internally in
 DFT-bin order and exposes centred arrays at its boundary. The trace is
 :math:`T(\omega,\tau)=|\psi(\omega,\tau)|^2`.
@@ -160,7 +163,9 @@ class ForwardModel:
 
         # Work internally in DFT-bin order.
         self.omega_bin = scipy.fft.ifftshift(self.omega)
-        beta = materials.beta(material, self.omega, omega0)
+        # Complex for an absorbing material: the propagators then attenuate the
+        # inputs up to each depth node and the signal from it to the exit face.
+        beta = materials.complex_beta(material, self.omega, omega0)
         beta_bin = scipy.fft.ifftshift(beta)
 
         nodes, weights = quadrature_nodes_weights(self.thickness, npoints, quadrature)
