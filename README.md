@@ -209,11 +209,15 @@ and [model equations](https://croak.readthedocs.io/en/latest/explanation/forward
 The forward model is JAX throughout, so the same code runs on CPU or GPU. The
 standard and extended models retrieve in seconds on a laptop CPU. The full focal
 model (the chromatic focal mixture with the modelled collection aperture) is
-where the GPU matters. In our timings it ran about **60× faster on an NVIDIA
-H200 than on an Intel Xeon Gold 6240** (all cores) and **6.4× faster than on an
-Apple M5 Max** with full threading, which is itself about 10× the Xeon. Install
-commands for CUDA-enabled JAX (project, checkout and GUI tool installation) are
-in the
+where the GPU matters. In our timings one evaluation of its objective and
+gradient (231 frequencies, 480 delays, 96 focal nodes, 72 aperture nodes, 10
+depth nodes) took **0.047 s on an NVIDIA H100** and **0.7 s on an Apple M5 Max**
+(18 cores), so that a retrieval of 2000 to 2400 evaluations took 98 s on the
+one and 29 min on the other. On a CPU the `lbfgs-ad` and `warm-lbfgs` solvers
+split each evaluation over the cores; see
+[run time on a CPU](https://croak.readthedocs.io/en/latest/howto/collection_aperture.html#run-time-on-a-cpu-threads).
+Install commands for CUDA-enabled JAX (project, checkout and GUI tool
+installation) are in the
 [installation guide](https://croak.readthedocs.io/en/latest/getting_started/installation.html#jax-and-gpus).
 
 ## Scope

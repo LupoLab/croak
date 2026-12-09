@@ -140,6 +140,16 @@ pass your own `callback`.
    :members:
 ```
 
+## Threads over blocks of delays
+
+How `lbfgs-ad` and `warm-lbfgs` use every core for the full model on a CPU. See
+[run time on a CPU](../../howto/collection_aperture.md#run-time-on-a-cpu-threads).
+
+```{eval-rst}
+.. automodule:: croak.delay_blocks
+   :members:
+```
+
 ## Delay-origin convention
 
 Match the model's delay origin to preprocessing. See [weighted gains and
