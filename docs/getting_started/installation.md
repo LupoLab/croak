@@ -94,8 +94,11 @@ Scripting retrievals does not require Qt or a display server.
 
 The default installation runs JAX on the CPU on every platform, which suits the
 standard and extended forward models. The full focal model is the one that
-benefits from a GPU: measured on an NVIDIA H200 it ran about 60× faster than an
-Intel Xeon Gold 6240 (all cores), with identical results. For small retrievals,
+benefits from a GPU: one evaluation of its objective and gradient took 0.047 s
+on an NVIDIA H100 against 0.7 s on an 18-core Apple M5 Max, where the solver
+already uses every core (see
+[run time on a CPU](../howto/collection_aperture.md#run-time-on-a-cpu-threads)),
+with the same trace error and a pulse duration within 0.2 %. For small retrievals,
 compilation and transfer costs can make a GPU no faster than the CPU. croak needs
 no code changes to use a GPU; installing a CUDA-enabled JAX build is the whole
 job. On Linux x86_64 with an NVIDIA driver, the `jax[cuda12]` extra bundles the

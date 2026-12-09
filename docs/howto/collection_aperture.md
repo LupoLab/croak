@@ -259,6 +259,15 @@ nodes and 10 depth nodes on an Apple M5 Max (18 cores) on 2026-12-09, with
 | 12 | 0.66 s | 12.7 | 13.9 GB |
 | 18 (automatic) | 0.57 s | 14.2 | 13.6 GB |
 
+A complete retrieval at that size (a simulated trace, transform-limited start,
+fitted delay offset) took 29 min for 2417 evaluations with the automatic choice,
+0.71 s per evaluation over the whole run, against 72 min for 1938 evaluations
+as a single program (2.22 s each). The two runs ended at the same trace error
+(1.364e-5 and 1.365e-5) and at pulse durations 0.2 % apart; the number of
+evaluations before the relative tolerance of 1e-8 is met varies by that much
+between machines too. On an NVIDIA H100 the same retrieval took 98 s for 2054
+evaluations.
+
 The threads cost memory: all blocks hold their intermediate arrays at once.
 The reduced kernel of the extended model cannot be split this way, because it
 convolves the trace along the delay axis, and asking for more than one thread
