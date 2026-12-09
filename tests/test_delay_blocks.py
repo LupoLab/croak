@@ -151,7 +151,7 @@ def test_split_evaluation_matches_the_single_program(monkeypatch, problem, solve
     assert len(split) == len(single) == (2 if solver.get("polish") else 1)
     for (value, grad), (value_1, grad_1) in zip(split, single, strict=True):
         # Rounding only: the two forms add the same terms in a different order
-        # (observed agreement 1e-15 to 1e-14 relative).
+        # (observed: 3e-16 to 2e-14 of the largest component).
         assert value == pytest.approx(value_1, rel=1e-12)
         np.testing.assert_allclose(
             grad, grad_1, rtol=0.0, atol=1e-11 * np.max(np.abs(grad_1))
