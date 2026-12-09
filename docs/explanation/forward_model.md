@@ -98,6 +98,20 @@ non-positive frequency, which have no index, are set to zero. You are not limite
 and pass its name here just the same; see
 [Materials and chirped mirrors](../howto/materials_and_mirrors.md).
 
+A material registered with a complex index $n + i\kappa$ absorbs. Its propagation
+constant gains an imaginary part,
+
+```{math}
+\tilde\beta(\omega) \;=\; \beta(\omega) + i\,a(\omega), \qquad
+a(\omega) \;=\; \frac{(\omega+\omega_0)\,\kappa(\omega+\omega_0)}{c},
+```
+
+({func}`croak.materials.complex_beta`), and the propagators of the depth integral
+become $e^{i\tilde\beta z_q}$ and $e^{i\tilde\beta(L-z_q)}$: each input field is
+attenuated by $e^{-a z_q}$ on the way to a node and the signal by
+$e^{-a(L-z_q)}$ on the way to the exit face. The built-in materials are lossless
+($a = 0$), so their propagators are pure phases.
+
 ### Using it
 
 Pass `material`, `thickness`, `npoints` and the carrier `omega0`:

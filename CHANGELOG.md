@@ -6,6 +6,10 @@ semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- A material registered with a complex refractive index now absorbs in the dispersive forward models: the depth integral attenuates the input fields and the signal with the material's extinction coefficient. `croak.materials.complex_refractive_index` returns the complex index of a built-in material's model, to register under a name of its own, and `croak.materials.attenuation` and `croak.materials.complex_beta` give the attenuation coefficient and the complex propagation constant on a frequency grid. The built-in materials remain lossless.
+
 ### Changed
 
 - The software record in `CITATION.cff` and `.zenodo.json` now carries the full name, "croak: Complete Retrieval by Optimisation and Adjoint Kernels", so the Zenodo record of each release takes that title.

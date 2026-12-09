@@ -165,3 +165,77 @@ def test_adjoint_requires_a_matching_recorded_forward_pass(grid):
     model.signal_single(ew, 0.0, record=True)
     with pytest.raises(RuntimeError, match="matching recorded forward pass"):
         model.adjoint_single(psi_bar, 1e-15)
+
+
+# A material with the index of fused silica and an extinction proportional to the
+# wavelength, so that its amplitude attenuation a = omega kappa / c is the same
+# at every frequency: absorption then only reweights the depth integral.
+_UNIFORM_ATTENUATION = 5.0e4  # 1/m
+
+
+@pytest.fixture
+def uniform_absorber():
+    from croak import materials
+
+    n_real = materials.refractive_index("SiO2")
+
+    def n_complex(lam_m):
+        lam = np.asarray(lam_m, dtype=float)
+        return n_real(lam) + 1j * _UNIFORM_ATTENUATION * lam / (2.0 * np.pi)
+
+    materials.register_material("UniformAbsorber", n_complex)
+    yield "UniformAbsorber"
+    materials.unregister_material("UniformAbsorber")
+
+
+@pytest.mark.parametrize("interaction", ["pg", "sd"])
+def test_uniform_absorption_reweights_the_depth_integral(uniform_absorber, interaction):
+    # All frequencies of this grid are positive, so the attenuation is uniform.
+    g = Grid(48, dt=1.5e-15)
+    ew = _gauss_spectrum(g)
+    delays = np.array([-8e-15, 0.0, 5e-15])
+    kw = dict(thickness=20e-6, npoints=8, omega0=wlfreq(800e-9))
+    lossy = ForwardModel(g.omega, delays, interaction, material=uniform_absorber, **kw)
+    lossless = ForwardModel(g.omega, delays, interaction, material="SiO2", **kw)
+    # Three input fields reach depth z attenuated by exp(-a z) each, and the
+    # third-order signal generated there travels the remaining L - z.
+    z, a = lossless.nodes, _UNIFORM_ATTENUATION
+    lossless.weights = lossless.weights * np.exp(-3 * a * z - a * (kw["thickness"] - z))
+    for tau in delays:
+        expected = lossless.signal_single(ew, tau)
+        got = lossy.signal_single(ew, tau)
+        scale = np.abs(expected).max()
+        assert np.allclose(got, expected, rtol=1e-10, atol=1e-12 * scale)
+    # the loss is not negligible in this test: about exp(-1) at the exit face
+    assert np.exp(-a * kw["thickness"]) == pytest.approx(np.exp(-1.0))
+
+
+def test_adjoint_matches_fd_absorbing(grid, uniform_absorber):
+    rng = np.random.default_rng(5)
+    ew = _gauss_spectrum(grid) + 0.05 * (
+        rng.standard_normal(grid.n) + 1j * rng.standard_normal(grid.n)
+    )
+    delays = np.array([-8e-15, 0.0, 8e-15])
+    model = ForwardModel(
+        grid.omega,
+        delays,
+        "pg",
+        material=uniform_absorber,
+        thickness=20e-6,
+        npoints=8,
+        omega0=wlfreq(800e-9),
+    )
+    weights = rng.standard_normal((grid.n, delays.size)) + 1j * rng.standard_normal(
+        (grid.n, delays.size)
+    )
+    _, ew_bar = _loss_and_grad(model, ew, weights)
+
+    def loss_only(z):
+        return sum(
+            float(np.real(np.sum(np.conj(weights[:, j]) * model.signal_single(z, tau))))
+            for j, tau in enumerate(delays)
+        )
+
+    fd_re, fd_im = _fd_grad(loss_only, ew)
+    assert np.allclose(2 * np.real(ew_bar), fd_re, atol=1e-4, rtol=1e-4)
+    assert np.allclose(2 * np.imag(ew_bar), fd_im, atol=1e-4, rtol=1e-4)
