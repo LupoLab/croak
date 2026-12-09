@@ -21,6 +21,7 @@ semantic versioning.
 
 ### Fixed
 
+- `process_result` no longer misreports GDD, TOD and FOD, and the displayed and saved spectral phase (`phi_w`, its fit `phi_w_fit` and the truth overlay) no longer shows 2π steps, for a pulse that sits far from the centre of the time grid: the mean group delay is removed before the spectral phase is unwrapped, so a steep linear phase can no longer make the unwrapping slip where the spectrum is weak. Results for pulses near the grid centre are unchanged. `normalize_spectral_phase` now raises `ValueError` for a frequency axis that is not uniformly spaced.
 - The post-retrieval spectral window no longer removes the whole retrieved field for SHG: the session pipeline and the retrieve stage now window with `TraceData.fundamental_window` (for SHG the spectrum window λs, for PG/SD the trace window λm as before) rather than the trace window, which for SHG lies at the second harmonic (#22).
 
 ## [0.4.0] - 2026-11-06
