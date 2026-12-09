@@ -175,6 +175,7 @@ def retrieve_from_tracedata(
     stall_patience: int = 5,
     reltol: float = 1e-4,
     abstol: float = 1e-8,
+    threads: int | None = None,
     rng: np.random.Generator | None = None,
     callback=None,
     verbose: bool = False,
@@ -296,6 +297,11 @@ def retrieve_from_tracedata(
         ``1e-8``). For the gradient/LM solvers these are the optimiser function
         tolerances; for COPRA they enable relative-plateau / absolute-target
         early stopping (off by default in the bare ``COPRA`` class).
+    threads : int or None, optional
+        Threads over which ``"lbfgs-ad"`` and ``"warm-lbfgs"`` split one
+        evaluation of the objective, a block of delays each. ``None``
+        (default) chooses: every core for a large full model (``focal``) on a
+        CPU, one program otherwise. See :class:`croak.lbfgs_ad.LBFGSAD`.
     rng : numpy.random.Generator, optional
         Generator (random guess / COPRA permutation).
     callback : callable, optional
@@ -376,6 +382,7 @@ def retrieve_from_tracedata(
         "polish": polish,
         "delay_origin": delay_origin,
         "tau0_bound": tau0_bound,
+        "threads": threads,
         # COPRA-only; filtered out for every other solver by `accepted` below.
         "alpha": alpha,
         "stall_patience": stall_patience,

@@ -238,6 +238,32 @@ def test_focal_forwarded_to_supported_algorithms(tracedata):
     assert res.spectrum.shape == (tracedata.grid.n,)
 
 
+def test_threads_reach_the_solvers_that_split_the_delays(tracedata, monkeypatch):
+    """``threads`` goes to lbfgs-ad and warm-lbfgs and is dropped for the rest."""
+    from croak import pipeline
+    from croak.retrieve import algorithm_params
+
+    assert "threads" in algorithm_params("lbfgs-ad")
+    assert "threads" in algorithm_params("warm-lbfgs")
+    assert "threads" not in algorithm_params("copra")
+
+    built = {}
+
+    class Recorder(pipeline.ALGORITHMS["lbfgs-ad"]):
+        def __init__(self, **kwargs):
+            built.update(kwargs)
+            super().__init__(**kwargs)
+
+    monkeypatch.setitem(pipeline.ALGORITHMS, "lbfgs-ad", Recorder)
+    res = retrieve_from_tracedata(
+        tracedata, algorithm="lbfgs-ad", maxiters=2, threads=2
+    )
+    assert built["threads"] == 2
+    assert res.spectrum.shape == (tracedata.grid.n,)
+    # a solver without the option ignores it, as it does other solvers' options
+    retrieve_from_tracedata(tracedata, algorithm="copra", maxiters=1, threads=2)
+
+
 def test_initial_guess_rejects_unknown_modes(tracedata):
     with pytest.raises(ValueError, match="unknown guess mode 'psychic'"):
         initial_guess(tracedata, mode="psychic")

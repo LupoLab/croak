@@ -1103,6 +1103,7 @@ def run_retrieval(
         polish=p.polish_two_phase,
         delay_origin=p.delay_origin,
         tau0_bound=p.tau0_bound_fs * 1e-15,
+        threads=p.threads,
         phase_basis=p.phase_basis,
         n_nodes=p.n_nodes,
         strategy=p.cma_strategy,
