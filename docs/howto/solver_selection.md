@@ -62,6 +62,10 @@ The remaining four are on-device reimplementations of the same algorithms:
 - **Spurious satellite pulses or a temporal pedestal** → `lbfgs-ad` (or `cma-es`)
   with the temporal penalty `reg_time`/`time_window` (see
   [Regularisation](regularisation.md#temporal-regularisation)).
+- **A full-model retrieval on a CPU** → `lbfgs-ad` and `warm-lbfgs` split each
+  evaluation over every core on their own when the model is large; set
+  `threads=1` when several retrievals share the machine. See
+  [run time on a CPU](collection_aperture.md#run-time-on-a-cpu-threads).
 - **Keeping the loop on a JAX device** → the twins `copra-jax`, `lbfgs-hand`,
   `lbfgs-optx` and `lm-optx`. Their options and stopping rules follow their own
   optimisers; time the first (compiling) call separately from repeated runs.

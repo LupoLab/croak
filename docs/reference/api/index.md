@@ -35,7 +35,7 @@ jax
 | Area | Modules |
 |------|---------|
 | [Core physics](core.md) | {mod}`~croak.grid`, {mod}`~croak.pulses`, {mod}`~croak.interactions`, {mod}`~croak.forward`, {mod}`~croak.smearing`, {mod}`~croak.focal`, {mod}`~croak.collection`, {mod}`~croak.materials`, {mod}`~croak.gases`, {mod}`~croak.maths`, {mod}`~croak.constants` |
-| [Retrieval](retrieval.md) | {mod}`~croak.retrieve`, {mod}`~croak.solver`, {mod}`~croak.copra`, {mod}`~croak.copra_jax`, {mod}`~croak.lbfgs`, {mod}`~croak.lbfgs_hand`, {mod}`~croak.lbfgs_ad`, {mod}`~croak.optimistix_lbfgs`, {mod}`~croak.lm`, {mod}`~croak.optimistix_lm`, {mod}`~croak.cmaes`, {mod}`~croak.warm_lbfgs`, {mod}`~croak.result`, {mod}`~croak.progress`, {mod}`~croak.metrics`, {mod}`~croak.delay_origin` |
+| [Retrieval](retrieval.md) | {mod}`~croak.retrieve`, {mod}`~croak.solver`, {mod}`~croak.copra`, {mod}`~croak.copra_jax`, {mod}`~croak.lbfgs`, {mod}`~croak.lbfgs_hand`, {mod}`~croak.lbfgs_ad`, {mod}`~croak.optimistix_lbfgs`, {mod}`~croak.lm`, {mod}`~croak.optimistix_lm`, {mod}`~croak.cmaes`, {mod}`~croak.warm_lbfgs`, {mod}`~croak.result`, {mod}`~croak.progress`, {mod}`~croak.metrics`, {mod}`~croak.delay_origin`, {mod}`~croak.delay_blocks` |
 | [Workflow](workflow.md) | {mod}`~croak.io`, {mod}`~croak.preprocess`, {mod}`~croak.pipeline`, {mod}`~croak.processing`, {mod}`~croak.truth_metrics`, {mod}`~croak.marginal_checks`, {mod}`~croak.dispersion`, {mod}`~croak.mirrors`, {mod}`~croak.save`, {mod}`~croak.uncertainty`, {mod}`~croak.covariance`, {mod}`~croak.session.engine`, {mod}`~croak.cli`, {mod}`~croak.scripting` |
 | [Plotting](plotting.md) | {mod}`~croak.plotting` |
 | [JAX backend](jax.md) | {mod}`~croak.forward_jax`, {mod}`~croak.metrics_jax`, {mod}`~croak._jax_pulse` |

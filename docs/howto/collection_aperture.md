@@ -204,6 +204,66 @@ geometry `n_azimuth=8` costs 4e-5 of peak where the incoherent sum is converged,
 3e-7 at the `focal_mixture` default of 16. If you have been running a coarse azimuthal
 sampling, raise it before adding an aperture.
 
+## Run time on a CPU: threads
+
+The full model is one batched array program over delays, focal nodes and depth
+nodes. A GPU runs such a program in parallel. On a CPU, JAX threads the FFTs
+and runs most of the rest on one thread, so on its own it keeps about two cores
+busy whatever the processor has.
+
+`lbfgs-ad` and `warm-lbfgs` therefore split each evaluation of the objective
+and its gradient over threads themselves. The model trace at one delay does not
+depend on the other delays, so the delay axis is cut into blocks, one per
+thread:
+
+1. each thread computes the trace of its block;
+2. the error is computed from the joined trace, with everything that couples the
+   delays (the gain per frequency, the re-centring on the delay marginal, the
+   penalties), together with its gradient with respect to the trace;
+3. each thread carries its block's part of that gradient back to the pulse
+   parameters, and the parts are added.
+
+The objective and its gradient are those of the single program up to rounding
+(the two add the same terms in a different order), so a fit converges to the
+same pulse; its iterates can differ in their last digits, as they already do
+between a CPU and a GPU. {mod}`croak.delay_blocks` has the derivation.
+
+The `threads` option of the two solvers, of
+{func}`~croak.pipeline.retrieve_from_tracedata` and of
+{class}`~croak.session.params.RetrieveParams` sets the number of threads:
+
+- `None` (the default) chooses. It uses every logical core when the full model
+  is large (at least 10^6 elements, counted as delays × focal nodes ×
+  frequencies × depth nodes) and JAX runs on a CPU. A smaller model, or any
+  model on a GPU, stays one program: on a GPU that program is already parallel,
+  and a small model loses more to compiling the blocks than it gains.
+- `1` is the single program. Use it when several retrievals share the machine,
+  since each would otherwise ask for every core.
+- A larger number is taken as given, up to one block per delay.
+
+```python
+from croak.lbfgs_ad import LBFGSAD
+
+solver = LBFGSAD(focal=mixture, material="SiO2", thickness=9.5e-6,
+                 npoints=10, omega0=omega0, threads=8)
+```
+
+Measured for 231 frequencies, 480 delays, 12 × 8 focal nodes, 6 × 12 aperture
+nodes and 10 depth nodes on an Apple M5 Max (18 cores) on 2026-12-09, with
+`tools/benchmark_full_model.py`:
+
+| `threads` | time per evaluation | cores busy | peak memory |
+|---|---|---|---|
+| 1 | 2.35 s | 2.0 | 10.1 GB |
+| 6 | 0.92 s | 9.1 | 10.2 GB |
+| 12 | 0.66 s | 12.7 | 13.9 GB |
+| 18 (automatic) | 0.57 s | 14.2 | 13.6 GB |
+
+The threads cost memory: all blocks hold their intermediate arrays at once.
+The reduced kernel of the extended model cannot be split this way, because it
+convolves the trace along the delay axis, and asking for more than one thread
+with it is an error. The other solvers run the single program.
+
 ## Where it stops being right: the depth integral
 
 The entrance-profile model assigns each depth the same transverse profile.
