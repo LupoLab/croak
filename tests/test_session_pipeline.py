@@ -699,6 +699,20 @@ def test_run_retrieval_passes_the_spectral_weight_with_a_spectrum(monkeypatch):
     assert seen["reg_spectrum"] == 0.3
 
 
+@pytest.mark.parametrize("threads", [None, 1, 4])
+def test_run_retrieval_passes_the_thread_count(monkeypatch, threads):
+    """``RetrieveParams.threads`` reaches the solver options unchanged."""
+    seen = {}
+    monkeypatch.setattr(
+        session_pipeline,
+        "retrieve_from_tracedata",
+        lambda td, **kw: seen.update(kw),
+    )
+    td = SimpleNamespace(Iomega=None, delays=np.zeros(3))
+    run_retrieval(RetrieveParams(solver="lbfgs-ad", threads=threads), td)
+    assert seen["threads"] == threads
+
+
 @pytest.mark.parametrize(
     ("lam", "tau", "expected"),
     [

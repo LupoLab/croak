@@ -476,6 +476,13 @@ class RetrieveParams:
     delay_origin: str = "coincidence"
     #: ``|τ0| ≤ tau0_bound_fs`` (fs) for a fitted delay offset; 0 = unbounded.
     tau0_bound_fs: float = 0.0
+    #: Threads over which "lbfgs-ad" and "warm-lbfgs" split one evaluation of
+    #: the objective, a block of delays each (:mod:`croak.delay_blocks`).
+    #: ``None`` chooses: every core for a large full model on a CPU, where JAX
+    #: alone keeps about two cores busy, and one compiled program otherwise
+    #: (small models, the reduced kernel, a GPU). Set 1 when several retrievals
+    #: share the machine. The result is the same up to rounding.
+    threads: int | None = None
     #: Amplitude-smoothness weight (second difference of ``|E(omega)|``,
     #: max-normalised). Used *together with* ``reg_spectrum``: on our dispersive
     #: TG-FROG tests, 0.03 alongside a spectrum weight of 0.01 beat every
