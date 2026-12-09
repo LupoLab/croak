@@ -350,17 +350,6 @@ class LBFGSAD(Retriever):
                 fit_smearing=self.fit_smearing,
             )
 
-        trace_raw = build_trace(delays)
-        # Delay origin: with "marginal_peak" every model trace is re-centred on
-        # its own marginal peak, the convention the preprocessing gave the data,
-        # so no delay offset is left for the pulse to absorb (croak.delay_origin).
-        # It acts on the complete trace, so it is kept apart from the model:
-        # the blocks of a threaded evaluation are joined before it is applied.
-        recentre = recentring(lambda t: t, delays, self.delay_origin, t_meas=t_meas)
-
-        def trace_param(*args):
-            return recentre(trace_raw(*args))
-
         # One block of delays per thread (croak.delay_blocks); 1 = one program.
         # The automatic choice goes by the size of the focal batch; a slab of
         # zero thickness has the single thin-medium depth node.
@@ -373,6 +362,26 @@ class LBFGSAD(Retriever):
             else delays.size * self.focal.nodes * grid.omega.size * depth_nodes,
             smearing=self.smearing is not None,
         )
+        if n_threads > 1:
+            block_traces = [build_trace(d) for d in np.array_split(delays, n_threads)]
+
+            def trace_raw(*args):
+                """Return the complete trace, block after block (for snapshots)."""
+                return jnp.concatenate([b(*args) for b in block_traces], axis=1)
+
+        else:
+            block_traces = []
+            trace_raw = build_trace(delays)
+        # Delay origin: with "marginal_peak" every model trace is re-centred on
+        # its own marginal peak, the convention the preprocessing gave the data,
+        # so no delay offset is left for the pulse to absorb (croak.delay_origin).
+        # It acts on the complete trace, so it is kept apart from the model:
+        # the blocks of a threaded evaluation are joined before it is applied.
+        recentre = recentring(lambda t: t, delays, self.delay_origin, t_meas=t_meas)
+
+        def trace_param(*args):
+            return recentre(trace_raw(*args))
+
         # Temporal-penalty mask (None when disabled); window defaults to the
         # measurement delay range.
         time_mask = None
@@ -493,12 +502,9 @@ class LBFGSAD(Retriever):
                 omega0=self.omega0,
             )
 
-        # The blocks' trace maps and their threads; no pool means the one program.
-        # Threads start on first use and are joined after the last L-BFGS pass.
-        block_traces, pool = [], None
-        if n_threads > 1:
-            block_traces = [build_trace(d) for d in np.array_split(delays, n_threads)]
-            pool = ThreadPoolExecutor(n_threads)
+        # One thread per block; no pool means the one program. Threads start on
+        # first use and are joined after the last L-BFGS pass.
+        pool = ThreadPoolExecutor(n_threads) if n_threads > 1 else None
 
         def run_lbfgs(unpack, u_start, lower_bounds, upper=None):
             """Run one NLopt L-BFGS pass over ``u_start``; logs into ``err_log``.
